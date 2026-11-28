@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   AssessmentDescriptionStatus,
   AssessmentPolicyConfig,
@@ -25,7 +25,8 @@ import {
   aggregateChapterScoresFromSummatives,
   formatScoreDecimal,
   getEffectiveSasScore,
-  buildDeterministicScoreId
+  buildDeterministicScoreId,
+  toTimestampMs
 } from '../utils/assessmentCalculation';
 import {
   FileSpreadsheet,
@@ -80,7 +81,11 @@ interface InputNilaiViewProps {
   curricula: Curriculum[];
   teachers?: Teacher[];
   teachingAssignments?: TeachingAssignment[];
-  onSaveScores: (scores: AssessmentScore[], notification?: AppNotification) => void;
+  onSaveScores: (
+    scores: AssessmentScore[],
+    notification?: AppNotification,
+    options?: { summativeIdsToDelete?: string[] }
+  ) => void;
   onConfirmExcelImport?: (payload: {
     scoresToSave: AssessmentScore[];
     summativesToSave: SummativeAssessment[];
@@ -242,6 +247,8 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
   const [overwriteConfirmOpen, setOverwriteConfirmOpen] = useState(false);
   const [syncSuccessMessage, setSyncSuccessMessage] = useState<string | null>(null);
   const [checklistDirtyIds, setChecklistDirtyIds] = useState<Record<string, boolean>>({});
+  const [dirtyScoreStudentIds, setDirtyScoreStudentIds] = useState<Record<string, boolean>>({});
+  const prevContextRef = useRef<string>('');
   const [showTpListPanel, setShowTpListPanel] = useState(false);
 
   const [viewModalStudentId, setViewModalStudentId] = useState<string | null>(null);
@@ -546,206 +553,237 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
 
   const [localScores, setLocalScores] = useState<Record<string, AssessmentScore>>({});
 
-  // Hydrate from stored scores cleanly WITHOUT fabricating descriptions, double-counting formatif, or overwriting legacy scores
+  // Hydrate from stored scores cleanly WITHOUT fabricating descriptions, double-counting formatif, reviving deleted TP scores, or clobbering unsaved local edits
   useEffect(() => {
-    const map: Record<string, AssessmentScore> = {};
+    const contextSignature = `${selectedClass}__${selectedSubject}__${academicYear}__${semester}`;
+    const isContextSwitch = prevContextRef.current !== contextSignature;
+    prevContextRef.current = contextSignature;
+
     const targetNormYear = normalizeAcademicYearValue(academicYear);
     const targetNormSem = normalizeSemesterValue(semester);
 
-    classStudents.forEach((std) => {
-      const existing = scores.find(
-        (sc) =>
-          sc.studentId === std.id &&
-          sc.subjectId === selectedSubject &&
-          (sc.classId === selectedClass || !sc.classId) &&
-          normalizeAcademicYearValue(sc.academicYear) === targetNormYear &&
-          normalizeSemesterValue(sc.semester) === targetNormSem
-      );
+    setLocalScores((prevLocalScores) => {
+      const map: Record<string, AssessmentScore> = {};
 
-      const studentSummative = summativeAssessments.filter(
-        (a) =>
-          a.studentId === std.id &&
-          a.subjectId === selectedSubject &&
-          normalizeAcademicYearValue(a.academicYear) === targetNormYear &&
-          normalizeSemesterValue(a.semester) === targetNormSem
-      );
-
-      const tpScores: Record<string, number[]> = {};
-      studentSummative.forEach((a) => {
-        getSummativeTpIds(a).forEach((tpId) => {
-          if (!tpScores[tpId]) tpScores[tpId] = [];
-          tpScores[tpId].push(a.score);
-        });
-      });
-
-      const tpAveragesFromSummative: Record<string, number> = {};
-      relevantTPs.forEach((tp) => {
-        const vals = tpScores[tp.id] || [];
-        if (vals.length > 0) {
-          tpAveragesFromSummative[tp.id] = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+      classStudents.forEach((std) => {
+        if (
+          !isContextSwitch &&
+          (dirtyScoreStudentIds[std.id] || checklistDirtyIds[std.id]) &&
+          prevLocalScores[std.id]
+        ) {
+          map[std.id] = prevLocalScores[std.id];
+          return;
         }
-      });
 
-      const chapterScoresFromSummatives =
-        relevantChapters.length > 0
-          ? aggregateChapterScoresFromSummatives({
-              studentId: std.id,
-              subjectId: selectedSubject,
-              classId: selectedClass,
-              academicYear,
-              semester,
-              chapters: relevantChapters,
-              summativeAssessments,
-              existingChapterScores: existing?.chapterScores,
-              existingScoreUpdatedAt: existing?.updatedAt
-            })
-          : existing?.chapterScores || {};
+        const existing = scores.find(
+          (sc) =>
+            sc.studentId === std.id &&
+            sc.subjectId === selectedSubject &&
+            (sc.classId === selectedClass || !sc.classId) &&
+            normalizeAcademicYearValue(sc.academicYear) === targetNormYear &&
+            normalizeSemesterValue(sc.semester) === targetNormSem
+        );
 
-      const moduleFormatifMap = formativeEntriesByStudent[std.id] || {};
-      const hasModuleFormatif = Object.keys(moduleFormatifMap).length > 0;
-      const sasVal = getEffectiveSasScore(existing);
-      const hasSummativeData = classUseChaptersMode
-        ? Object.keys(chapterScoresFromSummatives).length > 0 || sasVal !== undefined
-        : Object.keys(tpAveragesFromSummative).length > 0 ||
-          Object.keys(chapterScoresFromSummatives).length > 0 ||
-          sasVal !== undefined;
-      const validTpIdSet = new Set(relevantTPs.map((t) => t.id));
+        const studentSummative = summativeAssessments.filter(
+          (a) =>
+            a.studentId === std.id &&
+            a.subjectId === selectedSubject &&
+            normalizeAcademicYearValue(a.academicYear) === targetNormYear &&
+            normalizeSemesterValue(a.semester) === targetNormSem
+        );
 
-      if (existing) {
-        const mergedSumatifMateri = classUseChaptersMode
-          ? {
-              ...(existing.sumatifMateriScores || {}),
-              ...chapterScoresFromSummatives
+        const tpScores: Record<string, number[]> = {};
+        const latestTpSummativeTs: Record<string, string> = {};
+        studentSummative.forEach((a) => {
+          const saTs = String(a.updatedAt || a.date || '');
+          getSummativeTpIds(a).forEach((tpId) => {
+            if (!tpScores[tpId]) tpScores[tpId] = [];
+            tpScores[tpId].push(a.score);
+            if (!latestTpSummativeTs[tpId] || saTs > latestTpSummativeTs[tpId]) {
+              latestTpSummativeTs[tpId] = saTs;
             }
-          : {
-              ...(existing.sumatifMateriScores || {}),
-              ...chapterScoresFromSummatives,
-              ...tpAveragesFromSummative
-            };
-
-        const existingFmt = existing.formatifScores || {};
-        const effectiveFormatifScores: Record<string, number> =
-          existingFmt.default !== undefined
-            ? { default: existingFmt.default }
-            : Object.keys(existingFmt).length > 0 || hasModuleFormatif
-            ? { ...existingFmt, ...moduleFormatifMap }
-            : {};
-
-        const calc = computeRowCalculation({
-          formatifScores: effectiveFormatifScores,
-          sumatifMateriScores: mergedSumatifMateri,
-          chapterScores: chapterScoresFromSummatives,
-          sasScore: sasVal,
-          manualFinalScore: existing.manualFinalScore
+          });
         });
 
-        const isProtectedOrManual =
-          existing.status === 'TERKUNCI' || existing.manualFinalScore !== undefined;
-        const hasAnyActiveComponent = classUseChaptersMode
+        const existingUpdatedMs = toTimestampMs(existing?.updatedAt);
+        const tpAveragesFromSummative: Record<string, number> = {};
+        relevantTPs.forEach((tp) => {
+          const vals = tpScores[tp.id] || [];
+          if (vals.length > 0) {
+            const tpSummativeMs = toTimestampMs(latestTpSummativeTs[tp.id]);
+            // If existing AssessmentScore was saved AFTER the summative record, respect existing (including deleted/empty TP cells)
+            if (existing && existingUpdatedMs > 0 && existingUpdatedMs > tpSummativeMs) {
+              return;
+            }
+            tpAveragesFromSummative[tp.id] = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+          }
+        });
+
+        const chapterScoresFromSummatives =
+          relevantChapters.length > 0
+            ? aggregateChapterScoresFromSummatives({
+                studentId: std.id,
+                subjectId: selectedSubject,
+                classId: selectedClass,
+                academicYear,
+                semester,
+                chapters: relevantChapters,
+                summativeAssessments,
+                existingChapterScores: existing?.chapterScores,
+                existingScoreUpdatedAt: existing?.updatedAt
+              })
+            : existing?.chapterScores || {};
+
+        const moduleFormatifMap = formativeEntriesByStudent[std.id] || {};
+        const hasModuleFormatif = Object.keys(moduleFormatifMap).length > 0;
+        const sasVal = getEffectiveSasScore(existing);
+        const hasSummativeData = classUseChaptersMode
           ? Object.keys(chapterScoresFromSummatives).length > 0 || sasVal !== undefined
-          : Object.keys(mergedSumatifMateri).length > 0 ||
+          : Object.keys(tpAveragesFromSummative).length > 0 ||
             Object.keys(chapterScoresFromSummatives).length > 0 ||
             sasVal !== undefined;
+        const validTpIdSet = new Set(relevantTPs.map((t) => t.id));
 
-        let calculatedFinal = existing.finalScore;
-        let calculatedPred = existing.predicate;
-        let calculatedRaw = existing.rawFinalScore;
+        if (existing) {
+          const mergedSumatifMateri = classUseChaptersMode
+            ? {
+                ...(existing.sumatifMateriScores || {}),
+                ...chapterScoresFromSummatives
+              }
+            : {
+                ...(existing.sumatifMateriScores || {}),
+                ...chapterScoresFromSummatives,
+                ...tpAveragesFromSummative
+              };
 
-        if (existing.manualFinalScore !== undefined) {
-          calculatedFinal = existing.manualFinalScore;
-          calculatedPred = calculatePredicate(calculatedFinal, passingCriteria);
-          calculatedRaw = calculatedFinal;
-        } else if (!isProtectedOrManual && hasSummativeData && calc.finalScore !== undefined) {
-          calculatedFinal = calc.finalScore;
-          calculatedRaw = calc.rawFinalScore;
-          calculatedPred = calc.predicate || calculatePredicate(calculatedFinal, passingCriteria);
-        } else if (!hasAnyActiveComponent) {
-          calculatedFinal = existing.finalScore;
-          calculatedPred = existing.predicate;
+          const existingFmt = existing.formatifScores || {};
+          const effectiveFormatifScores: Record<string, number> =
+            existingFmt.default !== undefined
+              ? { default: existingFmt.default }
+              : Object.keys(existingFmt).length > 0 || hasModuleFormatif
+              ? { ...existingFmt, ...moduleFormatifMap }
+              : {};
+
+          const calc = computeRowCalculation({
+            formatifScores: effectiveFormatifScores,
+            sumatifMateriScores: mergedSumatifMateri,
+            chapterScores: chapterScoresFromSummatives,
+            sasScore: sasVal,
+            manualFinalScore: existing.manualFinalScore
+          });
+
+          const isProtectedOrManual =
+            existing.status === 'TERKUNCI' || existing.manualFinalScore !== undefined;
+          const hasAnyActiveComponent = classUseChaptersMode
+            ? Object.keys(chapterScoresFromSummatives).length > 0 || sasVal !== undefined
+            : Object.keys(mergedSumatifMateri).length > 0 ||
+              Object.keys(chapterScoresFromSummatives).length > 0 ||
+              sasVal !== undefined;
+
+          let calculatedFinal = existing.finalScore;
+          let calculatedPred = existing.predicate;
+          let calculatedRaw = existing.rawFinalScore;
+
+          if (existing.manualFinalScore !== undefined) {
+            calculatedFinal = existing.manualFinalScore;
+            calculatedPred = calculatePredicate(calculatedFinal, passingCriteria);
+            calculatedRaw = calculatedFinal;
+          } else if (!isProtectedOrManual && (hasSummativeData || hasAnyActiveComponent) && calc.finalScore !== undefined) {
+            calculatedFinal = calc.finalScore;
+            calculatedRaw = calc.rawFinalScore;
+            calculatedPred = calc.predicate || calculatePredicate(calculatedFinal, passingCriteria);
+          } else if (!hasAnyActiveComponent) {
+            calculatedFinal = existing.finalScore;
+            calculatedPred = existing.predicate;
+          }
+
+          const optIds = Array.isArray(existing.selectedOptimalTpIds)
+            ? existing.selectedOptimalTpIds.filter((id) => validTpIdSet.has(id))
+            : [];
+          const impIds = Array.isArray(existing.selectedImprovementTpIds)
+            ? existing.selectedImprovementTpIds.filter((id) => validTpIdSet.has(id) && !optIds.includes(id))
+            : [];
+
+          map[std.id] = {
+            ...existing,
+            formatifScores: effectiveFormatifScores,
+            formatifAverage: calc.formatifAverage ?? existing.formatifAverage,
+            chapterScores: chapterScoresFromSummatives,
+            sumatifMateriScores: mergedSumatifMateri,
+            sumatifAverage: classUseChaptersMode
+              ? calc.sumatifAverage
+              : calc.sumatifAverage ?? existing.sumatifAverage,
+            hasSasScore: sasVal !== undefined,
+            rawFinalScore: calculatedRaw,
+            finalScore: calculatedFinal,
+            predicate: calculatedPred,
+            completenessStatus: calc.completenessStatus,
+            hasMissingComponents: calc.hasMissingComponents,
+            missingComponentNote: calc.missingComponentNote,
+            finalScoreBreakdown: calc.breakdownText || existing.finalScoreBreakdown,
+            selectedOptimalTpIds: optIds,
+            selectedImprovementTpIds: impIds
+          };
+        } else {
+          const initialSumatifMateri: Record<string, number> = {
+            ...chapterScoresFromSummatives,
+            ...tpAveragesFromSummative
+          };
+          const initialFormatif: Record<string, number> = { ...moduleFormatifMap };
+          const calc = computeRowCalculation({
+            formatifScores: initialFormatif,
+            sumatifMateriScores: initialSumatifMateri,
+            chapterScores: chapterScoresFromSummatives,
+            sasScore: undefined
+          });
+
+          map[std.id] = {
+            id: buildDeterministicScoreId(std.id, selectedSubject, academicYear, semester),
+            studentId: std.id,
+            studentName: std.name,
+            subjectId: selectedSubject,
+            subjectName: currentSubjectObj?.name || '',
+            classId: selectedClass,
+            className: currentClass?.name || '',
+            teacherId: currentTeacher?.id || '',
+            teacherName: currentTeacher?.name || currentUser.name,
+            academicYear,
+            semester,
+            formatifScores: initialFormatif,
+            formatifAverage: calc.formatifAverage,
+            chapterScores: chapterScoresFromSummatives,
+            sumatifMateriScores: initialSumatifMateri,
+            sumatifAkhirSemester: 0,
+            hasSasScore: false,
+            sumatifAverage: calc.sumatifAverage,
+            rawFinalScore: calc.rawFinalScore,
+            finalScore: calc.finalScore ?? 0,
+            predicate: calc.predicate || 'D',
+            completenessStatus: calc.completenessStatus,
+            hasMissingComponents: calc.hasMissingComponents,
+            missingComponentNote: calc.missingComponentNote,
+            finalScoreBreakdown: calc.breakdownText,
+            selectedOptimalTpIds: [],
+            selectedImprovementTpIds: [],
+            highestCompetenceDesc: '',
+            lowestCompetenceDesc: '',
+            generatedDescription: '',
+            finalDescription: '',
+            descriptionStatus: 'Belum dibuat',
+            status: 'DALAM PROSES',
+            updatedAt: new Date().toISOString(),
+            updatedBy: currentUser.name
+          };
         }
+      });
 
-        const optIds = Array.isArray(existing.selectedOptimalTpIds)
-          ? existing.selectedOptimalTpIds.filter((id) => validTpIdSet.has(id))
-          : [];
-        const impIds = Array.isArray(existing.selectedImprovementTpIds)
-          ? existing.selectedImprovementTpIds.filter((id) => validTpIdSet.has(id) && !optIds.includes(id))
-          : [];
-
-        map[std.id] = {
-          ...existing,
-          formatifScores: effectiveFormatifScores,
-          formatifAverage: calc.formatifAverage ?? existing.formatifAverage,
-          chapterScores: chapterScoresFromSummatives,
-          sumatifMateriScores: mergedSumatifMateri,
-          sumatifAverage: classUseChaptersMode
-            ? calc.sumatifAverage
-            : calc.sumatifAverage ?? existing.sumatifAverage,
-          hasSasScore: sasVal !== undefined,
-          rawFinalScore: calculatedRaw,
-          finalScore: calculatedFinal,
-          predicate: calculatedPred,
-          completenessStatus: calc.completenessStatus,
-          hasMissingComponents: calc.hasMissingComponents,
-          missingComponentNote: calc.missingComponentNote,
-          finalScoreBreakdown: calc.breakdownText || existing.finalScoreBreakdown,
-          selectedOptimalTpIds: optIds,
-          selectedImprovementTpIds: impIds
-        };
-      } else {
-        const initialSumatifMateri: Record<string, number> = {
-          ...chapterScoresFromSummatives,
-          ...tpAveragesFromSummative
-        };
-        const initialFormatif: Record<string, number> = { ...moduleFormatifMap };
-        const calc = computeRowCalculation({
-          formatifScores: initialFormatif,
-          sumatifMateriScores: initialSumatifMateri,
-          chapterScores: chapterScoresFromSummatives,
-          sasScore: undefined
-        });
-
-        map[std.id] = {
-          id: buildDeterministicScoreId(std.id, selectedSubject, academicYear, semester),
-          studentId: std.id,
-          studentName: std.name,
-          subjectId: selectedSubject,
-          subjectName: currentSubjectObj?.name || '',
-          classId: selectedClass,
-          className: currentClass?.name || '',
-          teacherId: currentTeacher?.id || '',
-          teacherName: currentTeacher?.name || currentUser.name,
-          academicYear,
-          semester,
-          formatifScores: initialFormatif,
-          formatifAverage: calc.formatifAverage,
-          chapterScores: chapterScoresFromSummatives,
-          sumatifMateriScores: initialSumatifMateri,
-          sumatifAkhirSemester: 0,
-          hasSasScore: false,
-          sumatifAverage: calc.sumatifAverage,
-          rawFinalScore: calc.rawFinalScore,
-          finalScore: calc.finalScore ?? 0,
-          predicate: calc.predicate || 'D',
-          completenessStatus: calc.completenessStatus,
-          hasMissingComponents: calc.hasMissingComponents,
-          missingComponentNote: calc.missingComponentNote,
-          finalScoreBreakdown: calc.breakdownText,
-          selectedOptimalTpIds: [],
-          selectedImprovementTpIds: [],
-          highestCompetenceDesc: '',
-          lowestCompetenceDesc: '',
-          generatedDescription: '',
-          finalDescription: '',
-          descriptionStatus: 'Belum dibuat',
-          status: 'DALAM PROSES',
-          updatedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
-          updatedBy: currentUser.name
-        };
-      }
+      return map;
     });
 
-    setLocalScores(map);
-    setChecklistDirtyIds({});
+    if (isContextSwitch) {
+      setChecklistDirtyIds({});
+      setDirtyScoreStudentIds({});
+    }
   }, [
     selectedClass,
     selectedSubject,
@@ -856,13 +894,22 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
           hasMissingComponents: calc.hasMissingComponents,
           missingComponentNote: calc.missingComponentNote,
           finalScoreBreakdown: calc.breakdownText,
-          updatedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
+          updatedAt: new Date().toISOString(),
           updatedBy: currentUser.name
         };
       }
     });
 
     setLocalScores(map);
+    if (matchedCount > 0) {
+      setDirtyScoreStudentIds((prev) => {
+        const next = { ...prev };
+        classStudents.forEach((std) => {
+          next[std.id] = true;
+        });
+        return next;
+      });
+    }
     setSyncSuccessMessage(
       matchedCount > 0
         ? `${matchedCount} data nilai siswa disinkronkan dari Asesmen Sumatif. Periksa rincian hitung lalu tekan "Simpan Data Nilai".`
@@ -960,10 +1007,11 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
         hasMissingComponents: calc.hasMissingComponents,
         missingComponentNote: calc.missingComponentNote,
         finalScoreBreakdown: calc.breakdownText,
-        updatedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
+        updatedAt: new Date().toISOString(),
         updatedBy: currentUser.name
       }
     });
+    setDirtyScoreStudentIds((prev) => ({ ...prev, [studentId]: true }));
   };
 
   // Direct e-Rapor 2025.2 Final Score (0-100) input per student
@@ -995,10 +1043,11 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
           hasMissingComponents: calc.hasMissingComponents,
           missingComponentNote: calc.missingComponentNote,
           finalScoreBreakdown: calc.breakdownText,
-          updatedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
+          updatedAt: new Date().toISOString(),
           updatedBy: currentUser.name
         }
       });
+      setDirtyScoreStudentIds((prev) => ({ ...prev, [studentId]: true }));
       return;
     }
 
@@ -1015,10 +1064,11 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
         finalScore: clamped,
         predicate: calculatePredicate(clamped, passingCriteria),
         finalScoreBreakdown: `Input langsung Nilai Akhir oleh guru: ${clamped}`,
-        updatedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
+        updatedAt: new Date().toISOString(),
         updatedBy: currentUser.name
       }
     });
+    setDirtyScoreStudentIds((prev) => ({ ...prev, [studentId]: true }));
   };
 
   // Strictly per-student checklist toggle (Optimal vs Perlu Pendampingan)
@@ -1211,10 +1261,13 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
   const executeSaveAll = (recomposeManualProtected: boolean) => {
     if (isReadOnly) return;
     const activeSubj = subjects.find((s) => s.id === selectedSubject);
-    const nowStamp = new Date().toISOString().replace('T', ' ').substring(0, 16);
+    const nowStamp = new Date().toISOString();
+    const targetNormYear = normalizeAcademicYearValue(academicYear);
+    const targetNormSem = normalizeSemesterValue(semester);
 
     const updatedLocal = { ...localScores };
     const scoreArray: AssessmentScore[] = [];
+    const summativeIdsToDeleteSet = new Set<string>();
 
     classStudents.forEach((std) => {
       const sc = updatedLocal[std.id];
@@ -1231,9 +1284,41 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
         Object.keys(sc.sumatifMateriScores || {}).length > 0 ||
         sc.hasSasScore === true ||
         sc.sumatifAkhirSemester > 0 ||
+        Boolean(dirtyScoreStudentIds[std.id]) ||
         scores.some((ex) => ex.id === sc.id);
 
       if (!hasScoreInput && !hasCheckedTP) return;
+
+      // Clean up SummativeAssessment source records for any TP / BAB cell that was cleared
+      const studentSummatives = summativeAssessments.filter(
+        (a) =>
+          a.studentId === std.id &&
+          a.subjectId === selectedSubject &&
+          normalizeAcademicYearValue(a.academicYear) === targetNormYear &&
+          normalizeSemesterValue(a.semester) === targetNormSem
+      );
+      studentSummatives.forEach((sa) => {
+        if (classUseChaptersMode) {
+          if (
+            sa.chapterId &&
+            relevantChapters.some((ch) => ch.id === sa.chapterId) &&
+            sc.chapterScores?.[sa.chapterId] === undefined &&
+            sc.sumatifMateriScores?.[sa.chapterId] === undefined
+          ) {
+            summativeIdsToDeleteSet.add(sa.id);
+          }
+        } else {
+          const saTpIds = getSummativeTpIds(sa).filter((tpId) =>
+            relevantTPs.some((tp) => tp.id === tpId)
+          );
+          if (
+            saTpIds.length > 0 &&
+            saTpIds.every((tpId) => sc.sumatifMateriScores?.[tpId] === undefined)
+          ) {
+            summativeIdsToDeleteSet.add(sa.id);
+          }
+        }
+      });
 
       const shouldForceRecompose =
         recomposeManualProtected && Boolean(checklistDirtyIds[std.id]);
@@ -1267,6 +1352,7 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
 
     setLocalScores(updatedLocal);
     setChecklistDirtyIds({});
+    setDirtyScoreStudentIds({});
     setOverwriteConfirmOpen(false);
 
     const homeroomTeacherObj = teachers.find((t) => t.homeroomClassId === selectedClass);
@@ -1285,7 +1371,12 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
       createdAt: new Date().toISOString()
     };
 
-    onSaveScores(scoreArray, notification);
+    const summativeIdsToDelete = Array.from(summativeIdsToDeleteSet);
+    onSaveScores(
+      scoreArray,
+      notification,
+      summativeIdsToDelete.length > 0 ? { summativeIdsToDelete } : undefined
+    );
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3500);
   };
@@ -1514,6 +1605,14 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
     });
 
     setLocalScores(updated);
+    setDirtyScoreStudentIds((prev) => {
+      const next = { ...prev };
+      lines.forEach((_, idx) => {
+        const std = classStudents[idx];
+        if (std) next[std.id] = true;
+      });
+      return next;
+    });
     setIsBulkPasteOpen(false);
     setPasteData('');
   };

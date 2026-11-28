@@ -441,14 +441,19 @@ export async function syncAllToFirestore(
     // Helper to safely commit items in batches under Firestore's 500 limit with timeout protection
     const commitInBatches = async (
       items: { ref: any; data: any }[],
-      taskName: string
+      taskName: string,
+      merge = true
     ) => {
       const BATCH_SIZE = 350; // Well below 500 limit for speed and safety
       for (let i = 0; i < items.length; i += BATCH_SIZE) {
         const chunk = items.slice(i, i + BATCH_SIZE);
         const batch = writeBatch(db);
         chunk.forEach(op => {
-          batch.set(op.ref, cleanForFirestore(op.data), { merge: true });
+          if (merge) {
+            batch.set(op.ref, cleanForFirestore(op.data), { merge: true });
+          } else {
+            batch.set(op.ref, cleanForFirestore(op.data));
+          }
         });
         await withTimeout(batch.commit(), 20000);
         totalCount += chunk.length;
@@ -567,10 +572,11 @@ export async function syncAllToFirestore(
 
     // 3. Scores & Kurikulum Merdeka 2025 Assessments
     onProgress?.('Menyimpan data penilaian & capaian siswa (3/5)...');
+    const scoreOps: { ref: any; data: any }[] = [];
     const assessmentOps: { ref: any; data: any }[] = [];
 
     dbData.scores.forEach((sc) => {
-      assessmentOps.push({ ref: doc(db, 'assessment_scores', sanitizeDocId(sc.id)), data: sc });
+      scoreOps.push({ ref: doc(db, 'assessment_scores', sanitizeDocId(sc.id)), data: sc });
     });
     (dbData.learningChapters || []).forEach((ch) => {
       if (!isEntityDeleted('summative_chapters', ch.id) && !isEntityDeleted('learningChapters', ch.id)) {
@@ -599,6 +605,7 @@ export async function syncAllToFirestore(
       assessmentOps.push({ ref: doc(db, 'final_score_configs', sanitizeDocId(`${fsc.subjectId}_${fsc.classId}`)), data: fsc });
     });
 
+    await commitInBatches(scoreOps, 'Mengunggah nilai siswa', false);
     await commitInBatches(assessmentOps, 'Mengunggah data penilaian');
 
     // 4. Attendance, Homeroom Notes, Extracurriculars, Users
@@ -1251,7 +1258,9 @@ export async function saveScoresToFirestoreDirect(
         const chunk = scores.slice(i, i + BATCH_LIMIT);
         const batch = writeBatch(db);
         chunk.forEach((sc) => {
-          batch.set(doc(db, 'assessment_scores', sanitizeDocId(sc.id)), cleanForFirestore(sc), { merge: true });
+          // Full document write (without merge:true) so deleted map keys (sumatifMateriScores, chapterScores, formatifScores)
+          // and cleared optional fields (manualFinalScore, sasNonTes, sasTes, naSas) are genuinely removed from Firestore.
+          batch.set(doc(db, 'assessment_scores', sanitizeDocId(sc.id)), cleanForFirestore(sc));
         });
         const isLastChunk = i + BATCH_LIMIT >= scores.length;
         if (notification && isLastChunk) {
@@ -1326,7 +1335,12 @@ export async function surgicalSync(
   try {
     await ensureFirebaseAuth();
     const cleanData = JSON.parse(JSON.stringify(data));
-    await setDoc(doc(db, collectionName, sanitizeDocId(docId)), cleanData, { merge: true });
+    const docRef = doc(db, collectionName, sanitizeDocId(docId));
+    if (collectionName === 'assessment_scores') {
+      await setDoc(docRef, cleanData);
+    } else {
+      await setDoc(docRef, cleanData, { merge: true });
+    }
     
     updateSyncState({
       status: 'synced',
@@ -1458,6 +1472,37 @@ export async function deleteDocFromFirestore(collectionName: string, docId: stri
       console.warn(`Failed to delete ${collectionName}/${docId} from Firestore:`, err);
       return false;
     }
+  }
+}
+
+export async function deleteBatchFromFirestoreDirect(
+  collectionName: string,
+  docIds: string[]
+): Promise<boolean> {
+  const uniqueIds = Array.from(new Set(docIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return true;
+  uniqueIds.forEach((id) => addDeletedEntityId(collectionName, id));
+  if (isCloudQuotaExhausted) return true;
+
+  try {
+    await withTimeout(ensureFirebaseAuth(), 8000).catch(() => {});
+    const BATCH_SIZE = 350;
+    for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
+      const chunk = uniqueIds.slice(i, i + BATCH_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((id) => {
+        batch.delete(doc(db, collectionName, sanitizeDocId(id)));
+      });
+      await withTimeout(batch.commit(), 20000);
+    }
+    return true;
+  } catch (err: any) {
+    if (isQuotaExceededError(err)) {
+      markQuotaExceeded();
+      return true;
+    }
+    console.warn(`Failed to batch delete from ${collectionName}:`, err);
+    return false;
   }
 }
 

@@ -168,7 +168,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       items: [
         { id: 'data-absensi', label: '16. Data Absensi', icon: CalendarCheck2, roles: ['admin', 'walikelas'] },
         { id: 'input-nilai', label: '17. Input Nilai Siswa (Legacy)', icon: FileSpreadsheet, roles: ['admin', 'guru', 'walikelas'] },
-        { id: 'pengolahan-nilai', label: '18. Pengolahan Nilai (Legacy)', icon: Calculator, roles: ['admin', 'guru', 'walikelas'] },
+        { id: 'pengolahan-nilai', label: '18. Cetak Rekap Nilai Mapel (PDF)', icon: Printer, roles: ['admin', 'guru', 'walikelas'] },
         { id: 'deskripsi-nilai', label: '19. Deskripsi Nilai Otomatis', icon: FileSignature, roles: ['admin', 'guru', 'walikelas'] },
         { id: 'rekap-nilai-mapel', label: '20. Rekap Nilai Mata Pelajaran', icon: Table, roles: ['admin', 'walikelas', 'kepsek'] },
         { id: 'rekap-nilai', label: '21. Rekapitulasi Nilai Rapor', icon: Table, roles: ['admin', 'guru', 'walikelas', 'kepsek'] }

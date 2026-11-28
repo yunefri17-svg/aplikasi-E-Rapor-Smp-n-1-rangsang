@@ -103,6 +103,7 @@ import {
   saveAssessmentPolicyDirect,
   saveDescriptionBankDirect,
   deleteDocFromFirestore,
+  deleteBatchFromFirestoreDirect,
   surgicalSync,
   reconnectToCloud,
   CloudSyncState,
@@ -1215,7 +1216,11 @@ export default function App() {
   };
 
   // Handlers for Scores (RBAC guarded, Legacy protected, Conflict checked & Honest server status)
-  const handleSaveScores = (newScores: AssessmentScore[], notification?: AppNotification) => {
+  const handleSaveScores = (
+    newScores: AssessmentScore[],
+    notification?: AppNotification,
+    options?: { summativeIdsToDelete?: string[] }
+  ) => {
     const scoreKey = (s: AssessmentScore) =>
       `${s.studentId}-${s.subjectId}-${(s.academicYear || '').replace(/\//g, '_')}-${s.semester}`;
 
@@ -1295,6 +1300,27 @@ export default function App() {
       return;
     }
 
+    const authorizedStudentSubjectKeys = new Set(authorizedScores.map((s) => scoreKey(s)));
+    const rawDeleteIds = options?.summativeIdsToDelete || [];
+    const allowedDeleteSummativeIds = rawDeleteIds.filter((saId) => {
+      const sa = (db.summativeAssessments || []).find((item) => item.id === saId);
+      if (!sa) return false;
+      const saKey = `${sa.studentId}-${sa.subjectId}-${(sa.academicYear || '').replace(/\//g, '_')}-${sa.semester}`;
+      if (!authorizedStudentSubjectKeys.has(saKey)) return false;
+      return authorizeSubjectAssessmentWrite({
+        user: effectiveUser,
+        subjectId: sa.subjectId,
+        classId: sa.classId,
+        academicYear: sa.academicYear,
+        semester: sa.semester,
+        teachers: db.teachers,
+        teachingAssignments: db.teachingAssignments,
+        assessmentPolicy: db.assessmentPolicy,
+        authContext
+      }).allowed;
+    });
+    const deleteIdSet = new Set(allowedDeleteSummativeIds);
+
     updateDbAndSave((prev) => {
       const scoreMap = new Map(prev.scores.map((s) => [scoreKey(s), s]));
       authorizedScores.forEach((sc) => {
@@ -1308,9 +1334,15 @@ export default function App() {
         updatedNotifications = Array.from(notifMap.values());
       }
 
+      const updatedSummatives =
+        deleteIdSet.size > 0
+          ? (prev.summativeAssessments || []).filter((sa) => !deleteIdSet.has(sa.id))
+          : prev.summativeAssessments;
+
       return {
         ...prev,
         scores: Array.from(scoreMap.values()),
+        summativeAssessments: updatedSummatives,
         notifications: updatedNotifications
       };
     }, true); // skip whole-database auto sync; targeted batch write follows
@@ -1321,6 +1353,12 @@ export default function App() {
       status: 'SAVING',
       message: `MENYIMPAN ${authorizedScores.length} data nilai ke server Firestore...`
     });
+
+    if (allowedDeleteSummativeIds.length > 0) {
+      deleteBatchFromFirestoreDirect('summative_assessments', allowedDeleteSummativeIds).catch(
+        () => {}
+      );
+    }
 
     saveScoresToFirestoreDirect(authorizedScores, notification, {
       baseUpdatedAtById,
@@ -2021,9 +2059,39 @@ export default function App() {
   const handleSaveSpreadsheetBatch = (payload: {
     scoresToSave: AssessmentScore[];
     summativesToSave: SummativeAssessment[];
+    summativeIdsToDelete?: string[];
     notification?: AppNotification;
   }) => {
-    const { scoresToSave, summativesToSave, notification } = payload;
+    const { scoresToSave, summativesToSave, summativeIdsToDelete = [], notification } = payload;
+
+    if (summativeIdsToDelete.length > 0) {
+      const allowedDeleteIds = summativeIdsToDelete.filter((saId) => {
+        const item = (db.summativeAssessments || []).find((a) => a.id === saId);
+        if (!item) return false;
+        return authorizeSubjectAssessmentWrite({
+          user: effectiveUser,
+          subjectId: item.subjectId,
+          classId: item.classId,
+          academicYear: item.academicYear,
+          semester: item.semester,
+          teachers: db.teachers,
+          teachingAssignments: db.teachingAssignments,
+          assessmentPolicy: db.assessmentPolicy,
+          authContext
+        }).allowed;
+      });
+      if (allowedDeleteIds.length > 0) {
+        const deleteSet = new Set(allowedDeleteIds);
+        updateDbAndSave((prev) => ({
+          ...prev,
+          summativeAssessments: (prev.summativeAssessments || []).filter(
+            (a) => !deleteSet.has(a.id)
+          )
+        }), true);
+        deleteBatchFromFirestoreDirect('summative_assessments', allowedDeleteIds).catch(() => {});
+      }
+    }
+
     if (summativesToSave.length > 0 && scoresToSave.length === 0) {
       handleSaveSummativesBatch(summativesToSave);
       return;

@@ -18,7 +18,8 @@ import {
   computeStudentReportScore,
   getEffectiveSasScore,
   ResolvedSchoolWeights,
-  sanitizePeriodSegment
+  sanitizePeriodSegment,
+  toTimestampMs
 } from './assessmentCalculation';
 import { checkLegacyScoreProtection } from './authorizationGuard';
 import { normalizeAcademicYearValue, normalizeSemesterValue } from './electiveSubjectHelper';
@@ -248,9 +249,12 @@ export function extractStudentInitialEditState(params: {
         const ts = String(sa.updatedAt || sa.date || '');
         return ts > maxTs ? ts : maxTs;
       }, '');
-      const existingUpdatedAt = String(existingScore?.updatedAt || '');
 
-      if (existingUpdatedAt && matchedDirect.length > 0 && existingUpdatedAt > latestDirectTs) {
+      if (
+        existingScore?.updatedAt &&
+        matchedDirect.length > 0 &&
+        toTimestampMs(existingScore.updatedAt) > toTimestampMs(latestDirectTs)
+      ) {
         cellValues[col.key] =
           typeof fromScore === 'number' && Number.isFinite(fromScore) ? String(fromScore) : '';
       } else if (matchedDirect.length > 0) {
@@ -491,6 +495,7 @@ export function computeSpreadsheetRowSummary(params: {
 export interface GuardedSpreadsheetSavePayload {
   scoresToSave: AssessmentScore[];
   summativesToSave: SummativeAssessment[];
+  summativeIdsToDelete: string[];
   skippedProtectedStudents: string[];
   skippedNullScoreStudents: string[];
   invalidStudents: string[];
@@ -508,6 +513,7 @@ export function buildGuardedSpreadsheetSavePayloads(params: {
   editsByStudentId: Record<string, StudentSpreadsheetEditState>;
   columns: SpreadsheetScoreColumn[];
   chapters: LearningChapter[];
+  summativeAssessments?: SummativeAssessment[];
   subject: Subject;
   classId: string;
   className: string;
@@ -524,6 +530,7 @@ export function buildGuardedSpreadsheetSavePayloads(params: {
     editsByStudentId,
     columns,
     chapters,
+    summativeAssessments = [],
     subject,
     classId,
     className,
@@ -537,6 +544,7 @@ export function buildGuardedSpreadsheetSavePayloads(params: {
 
   const scoresToSave: AssessmentScore[] = [];
   const summativesToSave: SummativeAssessment[] = [];
+  const summativeIdsToDeleteSet = new Set<string>();
   const skippedProtectedStudents: string[] = [];
   const skippedNullScoreStudents: string[] = [];
   const invalidStudents: string[] = [];
@@ -544,6 +552,8 @@ export function buildGuardedSpreadsheetSavePayloads(params: {
   const nowIso = new Date().toISOString();
   const todayStr = nowIso.slice(0, 10);
   const teacherId = resolvedTeacherId || currentUser.teacherId || currentUser.id || 'admin';
+  const targetNormYear = normalizeAcademicYearValue(academicYear);
+  const targetNormSem = normalizeSemesterValue(semester);
 
   rows.forEach((row) => {
     const std = row.student;
@@ -562,10 +572,38 @@ export function buildGuardedSpreadsheetSavePayloads(params: {
     const edit = editsByStudentId[std.id];
     if (!edit) return;
 
-    // 1. Build SummativeAssessment records for numeric component cells
+    // 1. Build SummativeAssessment records for numeric component cells & mark cleared cells for deletion
     columns.forEach((col) => {
       const parsed = parseNumericScoreInput(edit.cellValues[col.key] ?? '');
-      if (parsed.isEmpty || parsed.value === undefined) return;
+      if (parsed.isEmpty || parsed.value === undefined) {
+        if (col.kind === 'plan') {
+          summativeAssessments.forEach((sa) => {
+            if (
+              sa.studentId === std.id &&
+              sa.subjectId === subject.id &&
+              normalizeAcademicYearValue(sa.academicYear) === targetNormYear &&
+              normalizeSemesterValue(sa.semester) === targetNormSem &&
+              sa.planId === col.id
+            ) {
+              summativeIdsToDeleteSet.add(sa.id);
+            }
+          });
+        } else {
+          summativeAssessments.forEach((sa) => {
+            if (
+              sa.studentId === std.id &&
+              sa.subjectId === subject.id &&
+              normalizeAcademicYearValue(sa.academicYear) === targetNormYear &&
+              normalizeSemesterValue(sa.semester) === targetNormSem &&
+              sa.chapterId === col.id &&
+              !sa.planId
+            ) {
+              summativeIdsToDeleteSet.add(sa.id);
+            }
+          });
+        }
+        return;
+      }
 
       const parentChapter = chapters.find((ch) => ch.id === col.chapterId);
       const effectiveTpIds =
@@ -620,14 +658,15 @@ export function buildGuardedSpreadsheetSavePayloads(params: {
       }
     });
 
-    // 2. Build AssessmentScore when numeric 0-100 finalScore OR Formatif KKTP/Descriptions exist
+    // 2. Build AssessmentScore when numeric 0-100 finalScore, Formatif KKTP/Descriptions, OR clearing an existing saved doc
     const existing = row.existingScore;
     const hasValidNumericFinal =
       row.finalScore !== undefined && Number.isFinite(row.finalScore);
     const shouldSaveFormatifOnly =
       !hasValidNumericFinal && (Boolean(edit.formatifDirty) || row.hasFormatifData);
+    const shouldClearExistingScoreDoc = !hasValidNumericFinal && !shouldSaveFormatifOnly && Boolean(existing);
 
-    if (!hasValidNumericFinal && !shouldSaveFormatifOnly) {
+    if (!hasValidNumericFinal && !shouldSaveFormatifOnly && !shouldClearExistingScoreDoc) {
       skippedNullScoreStudents.push(std.name);
       return;
     }
@@ -667,12 +706,20 @@ export function buildGuardedSpreadsheetSavePayloads(params: {
         : existing?.descriptionStatus || 'Belum dibuat'
       : existing?.descriptionStatus || (highDesc || lowDesc ? 'Sudah disimpan' : 'Belum dibuat');
 
-    const effectiveFinalScore = hasValidNumericFinal
-      ? row.finalScore!
-      : existing?.finalScore ?? 0;
-    const effectivePredicate = hasValidNumericFinal
-      ? row.predicate || 'D'
-      : existing?.predicate || 'D';
+    const effectiveFinalScore = hasValidNumericFinal ? row.finalScore! : 0;
+    const effectivePredicate = hasValidNumericFinal ? row.predicate || 'D' : 'D';
+
+    // Prune cleared chapter keys from sumatifMateriScores so deleted BAB scores don't linger
+    const nextSumatifMateriScores: Record<string, number> = {
+      ...(existing?.sumatifMateriScores || {})
+    };
+    chapters.forEach((ch) => {
+      if (row.chapterScores[ch.id] !== undefined) {
+        nextSumatifMateriScores[ch.id] = row.chapterScores[ch.id];
+      } else {
+        delete nextSumatifMateriScores[ch.id];
+      }
+    });
 
     scoresToSave.push({
       ...(existing || {}),
@@ -693,10 +740,7 @@ export function buildGuardedSpreadsheetSavePayloads(params: {
       rawFinalScore: row.rawFinalScore,
       completenessStatus: row.completenessStatus,
       chapterScores: row.chapterScores,
-      sumatifMateriScores: {
-        ...(existing?.sumatifMateriScores || {}),
-        ...row.chapterScores
-      },
+      sumatifMateriScores: nextSumatifMateriScores,
       sumatifAkhirSemester: weights.sasConducted
         ? row.sasScore ?? 0
         : existing?.sumatifAkhirSemester ?? 0,
@@ -748,6 +792,7 @@ export function buildGuardedSpreadsheetSavePayloads(params: {
   return {
     scoresToSave,
     summativesToSave,
+    summativeIdsToDelete: Array.from(summativeIdsToDeleteSet),
     skippedProtectedStudents,
     skippedNullScoreStudents,
     invalidStudents

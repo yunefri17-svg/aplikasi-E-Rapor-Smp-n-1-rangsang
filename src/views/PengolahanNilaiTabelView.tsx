@@ -99,6 +99,7 @@ interface PengolahanNilaiTabelViewProps {
   onSaveSpreadsheetBatch: (payload: {
     scoresToSave: AssessmentScore[];
     summativesToSave: SummativeAssessment[];
+    summativeIdsToDelete?: string[];
     notification?: AppNotification;
   }) => void;
   onConfirmExcelImport: (payload: {
@@ -1008,6 +1009,7 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
       editsByStudentId,
       columns,
       chapters: contextChapters,
+      summativeAssessments,
       subject: selectedSubject,
       classId: selectedClassroom.id,
       className: selectedClassroom.name,
@@ -1027,7 +1029,11 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
       return;
     }
 
-    if (payload.scoresToSave.length === 0 && payload.summativesToSave.length === 0) {
+    if (
+      payload.scoresToSave.length === 0 &&
+      payload.summativesToSave.length === 0 &&
+      payload.summativeIdsToDelete.length === 0
+    ) {
       const reasons: string[] = [];
       if (payload.skippedProtectedStudents.length > 0) {
         reasons.push(`${payload.skippedProtectedStudents.length} siswa dilindungi/terkunci`);
@@ -1067,12 +1073,19 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
     onSaveSpreadsheetBatch({
       scoresToSave: payload.scoresToSave,
       summativesToSave: payload.summativesToSave,
+      summativeIdsToDelete: payload.summativeIdsToDelete,
       notification: notif
     });
 
+    const deletedStudentIdSet = new Set(
+      summativeAssessments
+        .filter((sa) => payload.summativeIdsToDelete.includes(sa.id))
+        .map((sa) => sa.studentId)
+    );
     const savedStudentIdSet = new Set([
       ...payload.scoresToSave.map((s) => s.studentId),
-      ...payload.summativesToSave.map((s) => s.studentId)
+      ...payload.summativesToSave.map((s) => s.studentId),
+      ...deletedStudentIdSet
     ]);
     setDirtyStudentIds((prev) => {
       const next = new Set(prev);
@@ -1086,6 +1099,9 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
     }
     if (payload.summativesToSave.length > 0) {
       infoParts.push(`${payload.summativesToSave.length} komponen sumatif`);
+    }
+    if (payload.summativeIdsToDelete.length > 0) {
+      infoParts.push(`${payload.summativeIdsToDelete.length} nilai sumatif dihapus`);
     }
     if (payload.skippedNullScoreStudents.length > 0) {
       infoParts.push(

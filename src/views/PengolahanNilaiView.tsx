@@ -10,7 +10,7 @@ import {
   SchoolProfile
 } from '../types/erapor';
 import {
-  Calculator,
+  Printer,
   CheckCircle2,
   AlertTriangle,
   Download,
@@ -348,11 +348,11 @@ export const PengolahanNilaiView: React.FC<PengolahanNilaiViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
         <div>
           <h1 className="text-xl font-bold text-slate-800 flex items-center gap-2">
-            <Calculator className="w-5 h-5 text-blue-600" />
-            Pengolahan & Analisis Hasil Penilaian
+            <Printer className="w-5 h-5 text-blue-600" />
+            Cetak Rekap Nilai Mapel (PDF)
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Analisis ketuntasan kompetensi, distribusi predikat (A, B, C, D), dan daya serap pembelajaran per mata pelajaran.
+            Rekapitulasi ketuntasan kompetensi, distribusi predikat (A, B, C, D), dan cetak PDF laporan nilai per mata pelajaran.
           </p>
         </div>
 

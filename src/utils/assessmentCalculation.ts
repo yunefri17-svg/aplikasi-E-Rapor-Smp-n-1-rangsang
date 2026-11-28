@@ -226,6 +226,18 @@ export function getEffectiveSasScore(score?: Partial<AssessmentScore> | null): n
   return undefined;
 }
 
+export function toTimestampMs(value?: string | null): number {
+  if (!value) return 0;
+  const raw = String(value).trim();
+  if (!raw) return 0;
+  // Normalize legacy "YYYY-MM-DD HH:mm" format to ISO-like string for consistent parsing
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(raw)
+    ? raw.replace(' ', 'T')
+    : raw;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 export function aggregateChapterScoresFromSummatives(params: {
   studentId: string;
   subjectId: string;
@@ -287,7 +299,10 @@ export function aggregateChapterScoresFromSummatives(params: {
     const hasDirectVals = Boolean(directVals && directVals.length > 0);
     const directTs = latestDirectUpdatedAt[ch.id] || '';
 
-    if (scoreUpdatedAt && hasDirectVals && scoreUpdatedAt > directTs) {
+    const existingUpdatedMs = toTimestampMs(scoreUpdatedAt);
+    const directUpdatedMs = toTimestampMs(directTs);
+
+    if (existingUpdatedMs > 0 && hasDirectVals && existingUpdatedMs > directUpdatedMs) {
       if (hasExistingVal) {
         result[ch.id] = clampScore0To100(existingVal!);
       }
