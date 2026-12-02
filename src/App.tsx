@@ -7,8 +7,14 @@ import {
   syncUsersWithTeachers,
   sanitizeTeachingAssignments,
   partialPurgeMasterData,
+  purgeAllScoresAndAssessments,
+  PurgeScoresOptions,
+  setScoresClearedLocally,
   AppDatabase,
-  calculatePredicate
+  calculatePredicate,
+  ARIF_ADMIN_USER,
+  ARIF_ADMIN_USER_ID,
+  ensureConfiguredAdminUsers
 } from './services/storage';
 import {
   SchoolProfile,
@@ -93,6 +99,7 @@ import {
   syncAllToFirestore,
   fetchFromFirestore,
   wipeFirestoreMasterCollections,
+  wipeFirestoreScoresCollections,
   testFirestoreConnection,
   subscribeToSyncState,
   listenToFirestoreRealtime,
@@ -481,12 +488,55 @@ export default function App() {
           }
         }
 
+        let shouldRefreshNonRealtimeClearedCollections = false;
         if (payload.assessmentPolicy) {
           const normalizedPolicy = normalizeAssessmentPolicy(payload.assessmentPolicy);
+          if (normalizedPolicy.scoresClearedAt) {
+            setScoresClearedLocally(true);
+            if (normalizedPolicy.scoresClearedAt !== prev.assessmentPolicy?.scoresClearedAt) {
+              shouldRefreshNonRealtimeClearedCollections = true;
+            }
+          }
           if (JSON.stringify(prev.assessmentPolicy) !== JSON.stringify(normalizedPolicy)) {
             updated.assessmentPolicy = normalizedPolicy;
             changed = true;
           }
+        }
+
+        if (shouldRefreshNonRealtimeClearedCollections) {
+          setTimeout(() => {
+            fetchFromFirestore()
+              .then((remote) => {
+                if (remote) {
+                  setDb((curr) => {
+                    const refreshed: AppDatabase = {
+                      ...curr,
+                      attendance: remote.attendance !== undefined ? remote.attendance : curr.attendance,
+                      homeroomNotes: remote.homeroomNotes !== undefined ? remote.homeroomNotes : curr.homeroomNotes,
+                      studentExtracurriculars:
+                        remote.studentExtracurriculars !== undefined
+                          ? remote.studentExtracurriculars
+                          : curr.studentExtracurriculars,
+                      finalScoreConfigs:
+                        remote.finalScoreConfigs !== undefined
+                          ? remote.finalScoreConfigs
+                          : curr.finalScoreConfigs,
+                      kokurikulerScores:
+                        remote.kokurikulerScores !== undefined
+                          ? remote.kokurikulerScores
+                          : curr.kokurikulerScores,
+                      kokurikulerDescriptions:
+                        remote.kokurikulerDescriptions !== undefined
+                          ? remote.kokurikulerDescriptions
+                          : curr.kokurikulerDescriptions
+                    };
+                    saveDatabase(refreshed);
+                    return refreshed;
+                  });
+                }
+              })
+              .catch(() => {});
+          }, 250);
         }
 
         if (changed) {
@@ -589,8 +639,11 @@ export default function App() {
                 teachingAssignments: (remoteData.teachingAssignments !== undefined ? remoteData.teachingAssignments : (prev.teachingAssignments || [])).filter(
                   (ta) => ta && !isEntityDeleted('teaching_assignments', ta.id) && !isEntityDeleted('teachers', ta.teacherId)
                 ),
-                users: (remoteData.users !== undefined ? remoteData.users : (prev.users || [])).filter(
-                  (u) => u && !isEntityDeleted('users', u.id) && (!u.teacherId || !isEntityDeleted('teachers', u.teacherId))
+                users: ensureConfiguredAdminUsers(
+                  (remoteData.users !== undefined ? remoteData.users : (prev.users || [])).filter(
+                    (u) => u && !isEntityDeleted('users', u.id) && (!u.teacherId || !isEntityDeleted('teachers', u.teacherId))
+                  ),
+                  (id) => isEntityDeleted('users', id)
                 ),
                 formativeAssessments: remoteData.formativeAssessments !== undefined ? remoteData.formativeAssessments : prev.formativeAssessments,
                 summativeAssessments: remoteData.summativeAssessments !== undefined ? remoteData.summativeAssessments : prev.summativeAssessments,
@@ -651,7 +704,17 @@ export default function App() {
                   remoteData.assessmentPolicy || prev.assessmentPolicy
                 )
               };
-              const cleaned = sanitizeTeachingAssignments(syncUsersWithTeachers(merged));
+              const normalizedRemotePolicy = normalizeAssessmentPolicy(
+                remoteData.assessmentPolicy || prev.assessmentPolicy
+              );
+              if (normalizedRemotePolicy.scoresClearedAt) {
+                setScoresClearedLocally(true);
+              }
+              const mergedWithPolicy: AppDatabase = {
+                ...merged,
+                assessmentPolicy: normalizedRemotePolicy
+              };
+              const cleaned = sanitizeTeachingAssignments(syncUsersWithTeachers(mergedWithPolicy));
 
               // Remove orphaned users from Firestore so they never reappear on reload
               if (remoteData.users) {
@@ -681,6 +744,20 @@ export default function App() {
                 const codingSubject = cleaned.subjects.find((sub) => sub.id === CODING_SUBJECT_ID);
                 if (codingSubject) {
                   surgicalSync('subjects', codingSubject.id, codingSubject).catch(() => {});
+                }
+              }
+
+              // Ensure Arif Putra Riau administrator account is persisted in Firestore if not yet present
+              const remoteHasArifAdmin = (remoteData.users || []).some(
+                (u) =>
+                  u &&
+                  (u.id === ARIF_ADMIN_USER_ID ||
+                    (u.username || '').trim().toLowerCase() === ARIF_ADMIN_USER.username)
+              );
+              if (!remoteHasArifAdmin && !isEntityDeleted('users', ARIF_ADMIN_USER_ID)) {
+                const arifAdmin = cleaned.users.find((u: User) => u.id === ARIF_ADMIN_USER_ID);
+                if (arifAdmin) {
+                  surgicalSync('users', arifAdmin.id, arifAdmin).catch(() => {});
                 }
               }
 
@@ -732,10 +809,33 @@ export default function App() {
     try {
       setCloudSyncState(prev => ({ ...prev, status: 'syncing', message: 'Sinkronisasi data...' }));
       const remoteData = await fetchFromFirestore();
+      let dbForSync = db;
       if (remoteData) {
-        handleApplyRemoteData(remoteData);
+        if (remoteData.assessmentPolicy?.scoresClearedAt) {
+          setScoresClearedLocally(true);
+        }
+        dbForSync = {
+          ...db,
+          ...remoteData,
+          subjects: ensureElectiveCodingSubject(
+            remoteData.subjects || db.subjects,
+            (id) => isEntityDeleted('subjects', id)
+          ),
+          learningObjectives: (remoteData.learningObjectives !== undefined
+            ? remoteData.learningObjectives
+            : db.learningObjectives
+          ).filter(
+            (tp) =>
+              tp &&
+              tp.id &&
+              !isEntityDeleted('assessments', tp.id) &&
+              !isEntityDeleted('learningObjectives', tp.id)
+          )
+        };
+        setDb(dbForSync);
+        saveDatabase(dbForSync);
       }
-      await syncAllToFirestore(db, currentUser || undefined);
+      await syncAllToFirestore(dbForSync, currentUser || undefined);
     } catch (err) {
       console.error('Manual sync failed:', err);
     }
@@ -1355,8 +1455,15 @@ export default function App() {
     });
 
     if (allowedDeleteSummativeIds.length > 0) {
-      deleteBatchFromFirestoreDirect('summative_assessments', allowedDeleteSummativeIds).catch(
-        () => {}
+      deleteBatchFromFirestoreDirect('summative_assessments', allowedDeleteSummativeIds).then(
+        (ok) => {
+          if (!ok) {
+            pushAlert(
+              'warning',
+              'Sebagian data asesmen sumatif sumber gagal dihapus dari server Firestore. Coba tekan Simpan Data Nilai sekali lagi.'
+            );
+          }
+        }
       );
     }
 
@@ -1714,9 +1821,79 @@ export default function App() {
     localStorage.removeItem('erapor_smpn1rangsang_db_v3');
     localStorage.removeItem('erapor_smpn1rangsang_db_v1');
     localStorage.removeItem('erapor_deleted_entity_ids_v1');
+    setScoresClearedLocally(false);
     const freshDb = loadDatabase();
     setDb(freshDb);
     logActivity(currentUser, 'Reset Database', 'Mengembalikan database ke konfigurasi awal SMP Negeri 1 Rangsang.');
+  };
+
+  const handlePurgeScoresOnly = async (
+    options: PurgeScoresOptions
+  ): Promise<{ success: boolean; deletedCount: number; message: string }> => {
+    const adminAuth = authorizeSensitiveAdminAction({
+      user: currentUser || effectiveUser,
+      authContext,
+      actionLabel: 'mengosongkan seluruh nilai dan asesmen lama',
+      allowBoundAdminFallback: true
+    });
+    if (!adminAuth.allowed) {
+      const reason = adminAuth.reason || 'Akses ditolak. Hanya Administrator yang dapat mengosongkan nilai.';
+      pushAlert('error', reason);
+      return { success: false, deletedCount: 0, message: reason };
+    }
+
+    try {
+      const actorName = effectiveUser?.name || currentUser?.name || 'Administrator';
+      const purgedDb = purgeAllScoresAndAssessments(db, {
+        ...options,
+        clearedBy: actorName
+      });
+
+      setDb(purgedDb);
+      saveDatabase(purgedDb);
+
+      const cloudRes = await wipeFirestoreScoresCollections({
+        clearIntracurricularScores: options.clearIntracurricularScores,
+        clearChaptersAndPlans: options.clearChaptersAndPlans,
+        clearHomeroomAndAttendance: options.clearHomeroomAndAttendance,
+        clearKokurikulerScores: options.clearKokurikulerScores,
+        updatedPolicy: purgedDb.assessmentPolicy,
+        clearedBy: actorName
+      });
+
+      logActivity(
+        currentUser,
+        'Bersihkan Semua Nilai Lama',
+        `Mengosongkan data nilai lama untuk mulai dari awal (${cloudRes.deletedCount} dokumen Cloud Firestore dihapus). Data Siswa, Guru, Rombel, Mapel, Penugasan, dan TP tetap dipertahankan.`
+      );
+
+      if (!cloudRes.success) {
+        const warnMsg =
+          cloudRes.error ||
+          'Nilai lokal telah dikosongkan, namun pembersihan Cloud Firestore belum selesai sepenuhnya.';
+        pushAlert('warning', warnMsg);
+        return {
+          success: false,
+          deletedCount: cloudRes.deletedCount,
+          message: warnMsg
+        };
+      }
+
+      const okMsg =
+        cloudRes.warnings && cloudRes.warnings.length > 0
+          ? `Nilai lama berhasil dibersihkan (${cloudRes.deletedCount} dokumen cloud dihapus). Catatan: ${cloudRes.warnings.join('; ')}`
+          : `Berhasil! ${cloudRes.deletedCount} data nilai & asesmen lama di Cloud Firestore dan penyimpanan lokal telah dikosongkan. Data Siswa, Guru, Rombel, Penugasan & TP tetap aman.`;
+      pushAlert('success', okMsg);
+      return {
+        success: true,
+        deletedCount: cloudRes.deletedCount,
+        message: okMsg
+      };
+    } catch (err: any) {
+      const msg = `Gagal mengosongkan nilai lama: ${err?.message || String(err)}`;
+      pushAlert('error', msg);
+      return { success: false, deletedCount: 0, message: msg };
+    }
   };
 
   const handlePurgeMasterData = async () => {
@@ -3402,6 +3579,7 @@ export default function App() {
                 onRestoreDatabase={handleRestoreDatabase}
                 onResetDatabase={handleResetDatabase}
                 onPurgeMasterData={handlePurgeMasterData}
+                onPurgeScoresOnly={handlePurgeScoresOnly}
                 currentUser={effectiveUser}
                 db={db}
                 onApplyRemoteData={handleApplyRemoteData}

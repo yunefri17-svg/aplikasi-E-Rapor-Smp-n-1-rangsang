@@ -248,6 +248,10 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
   const [syncSuccessMessage, setSyncSuccessMessage] = useState<string | null>(null);
   const [checklistDirtyIds, setChecklistDirtyIds] = useState<Record<string, boolean>>({});
   const [dirtyScoreStudentIds, setDirtyScoreStudentIds] = useState<Record<string, boolean>>({});
+  const checklistDirtyIdsRef = useRef<Record<string, boolean>>({});
+  const dirtyScoreIdsRef = useRef<Record<string, boolean>>({});
+  checklistDirtyIdsRef.current = checklistDirtyIds;
+  dirtyScoreIdsRef.current = dirtyScoreStudentIds;
   const prevContextRef = useRef<string>('');
   const [showTpListPanel, setShowTpListPanel] = useState(false);
 
@@ -568,7 +572,7 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
       classStudents.forEach((std) => {
         if (
           !isContextSwitch &&
-          (dirtyScoreStudentIds[std.id] || checklistDirtyIds[std.id]) &&
+          (dirtyScoreIdsRef.current[std.id] || checklistDirtyIdsRef.current[std.id]) &&
           prevLocalScores[std.id]
         ) {
           map[std.id] = prevLocalScores[std.id];
@@ -594,16 +598,18 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
 
         const tpScores: Record<string, number[]> = {};
         const latestTpSummativeTs: Record<string, string> = {};
-        studentSummative.forEach((a) => {
-          const saTs = String(a.updatedAt || a.date || '');
-          getSummativeTpIds(a).forEach((tpId) => {
-            if (!tpScores[tpId]) tpScores[tpId] = [];
-            tpScores[tpId].push(a.score);
-            if (!latestTpSummativeTs[tpId] || saTs > latestTpSummativeTs[tpId]) {
-              latestTpSummativeTs[tpId] = saTs;
-            }
+          studentSummative.forEach((a) => {
+            const saTs = String(a.updatedAt || a.date || '');
+            const saMs = toTimestampMs(saTs);
+            getSummativeTpIds(a).forEach((tpId) => {
+              if (!tpScores[tpId]) tpScores[tpId] = [];
+              tpScores[tpId].push(a.score);
+              const curMaxMs = toTimestampMs(latestTpSummativeTs[tpId]);
+              if (!latestTpSummativeTs[tpId] || saMs >= curMaxMs) {
+                latestTpSummativeTs[tpId] = saTs;
+              }
+            });
           });
-        });
 
         const existingUpdatedMs = toTimestampMs(existing?.updatedAt);
         const tpAveragesFromSummative: Record<string, number> = {};
@@ -781,6 +787,8 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
     });
 
     if (isContextSwitch) {
+      checklistDirtyIdsRef.current = {};
+      dirtyScoreIdsRef.current = {};
       setChecklistDirtyIds({});
       setDirtyScoreStudentIds({});
     }
@@ -985,8 +993,8 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
 
     const finalScoreNumeric = calc.finalScore ?? 0;
 
-    setLocalScores({
-      ...localScores,
+    setLocalScores((prev) => ({
+      ...prev,
       [studentId]: {
         ...current,
         formatifScores: updatedFormatif,
@@ -1010,7 +1018,8 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
         updatedAt: new Date().toISOString(),
         updatedBy: currentUser.name
       }
-    });
+    }));
+    dirtyScoreIdsRef.current = { ...dirtyScoreIdsRef.current, [studentId]: true };
     setDirtyScoreStudentIds((prev) => ({ ...prev, [studentId]: true }));
   };
 
@@ -1351,6 +1360,8 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
     }
 
     setLocalScores(updatedLocal);
+    checklistDirtyIdsRef.current = {};
+    dirtyScoreIdsRef.current = {};
     setChecklistDirtyIds({});
     setDirtyScoreStudentIds({});
     setOverwriteConfirmOpen(false);
@@ -1486,7 +1497,7 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
     const high = editForm.highestCompetenceDesc.trim();
     const low = editForm.lowestCompetenceDesc.trim();
     const combined = editForm.finalDescription.trim() || [high, low].filter(Boolean).join(' ');
-    const nowStamp = new Date().toISOString().replace('T', ' ').substring(0, 16);
+    const nowStamp = new Date().toISOString();
 
     const updatedRecord: AssessmentScore = {
       ...cur,

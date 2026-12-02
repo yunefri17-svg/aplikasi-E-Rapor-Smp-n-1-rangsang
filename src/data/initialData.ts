@@ -1011,6 +1011,13 @@ export const initialUsers: User[] = [
     nip: '19850610 201101 1 007'
   },
   {
+    id: 'usr-admin-arif',
+    username: 'arifputrariau@gmail.com',
+    name: 'Arif Putra Riau',
+    role: 'admin',
+    status: 'active'
+  },
+  {
     id: 'usr-kepsek',
     username: 'kepsek',
     name: 'Kamaruddin, S.Pd.',

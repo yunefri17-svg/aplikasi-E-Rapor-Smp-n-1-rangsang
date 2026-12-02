@@ -506,6 +506,8 @@ export interface AssessmentPolicyConfig {
   isInputLocked: boolean; // Kunci global periode aktif
   lockedPeriods?: Record<string, boolean>; // e.g. "2026/2027_Ganjil": true
   lockedMessage?: string;
+  scoresClearedAt?: string;
+  scoresClearedBy?: string;
   updatedAt: string;
   updatedBy?: string;
 }

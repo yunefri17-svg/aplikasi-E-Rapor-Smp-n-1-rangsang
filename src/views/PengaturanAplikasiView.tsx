@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { SchoolProfile, AuditLog, User, AssessmentPolicyConfig } from '../types/erapor';
 import { PengaturanBobotNilaiView } from './PengaturanBobotNilaiView';
-import { AppDatabase, partialPurgeMasterData } from '../services/storage';
+import { AppDatabase, PurgeScoresOptions } from '../services/storage';
 import {
   testFirestoreConnection,
   syncAllToFirestore,
@@ -38,7 +38,10 @@ import {
   Key,
   Copy,
   Eye,
-  EyeOff
+  EyeOff,
+  Eraser,
+  CheckCircle2,
+  AlertTriangle
 } from 'lucide-react';
 
 interface PengaturanAplikasiViewProps {
@@ -49,6 +52,9 @@ interface PengaturanAplikasiViewProps {
   onRestoreDatabase: (jsonContent: string) => void;
   onResetDatabase: () => void;
   onPurgeMasterData: () => void;
+  onPurgeScoresOnly?: (
+    options: PurgeScoresOptions
+  ) => Promise<{ success: boolean; deletedCount: number; message: string }>;
   currentUser: User;
   db?: AppDatabase;
   onApplyRemoteData?: (data: Partial<AppDatabase>) => void;
@@ -64,6 +70,7 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
   onRestoreDatabase,
   onResetDatabase,
   onPurgeMasterData,
+  onPurgeScoresOnly,
   currentUser,
   db,
   onApplyRemoteData,
@@ -79,6 +86,19 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreSuccess, setRestoreSuccess] = useState(false);
   const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
+
+  // Clean Scores Only state
+  const [showClearScoresConfirm, setShowClearScoresConfirm] = useState(false);
+  const [isClearingScores, setIsClearingScores] = useState(false);
+  const [clearIntracurricular, setClearIntracurricular] = useState(true);
+  const [clearChaptersPlans, setClearChaptersPlans] = useState(true);
+  const [clearHomeroomAttendance, setClearHomeroomAttendance] = useState(true);
+  const [clearKokurikulerScores, setClearKokurikulerScores] = useState(true);
+  const [clearScoresResult, setClearScoresResult] = useState<{
+    show: boolean;
+    success: boolean;
+    message: string;
+  }>({ show: false, success: false, message: '' });
 
   // Firebase Cloud State
   const [testingConnection, setTestingConnection] = useState(false);
@@ -240,6 +260,60 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
     };
     reader.readAsText(file);
   };
+
+  const handleConfirmClearScores = async () => {
+    if (!onPurgeScoresOnly || isClearingScores) return;
+    if (!clearIntracurricular && !clearChaptersPlans && !clearHomeroomAttendance && !clearKokurikulerScores) {
+      setClearScoresResult({
+        show: true,
+        success: false,
+        message: 'Pilih minimal satu kelompok data nilai yang ingin dibersihkan.'
+      });
+      return;
+    }
+
+    setIsClearingScores(true);
+    setClearScoresResult({ show: false, success: false, message: '' });
+    try {
+      const res = await onPurgeScoresOnly({
+        clearIntracurricularScores: clearIntracurricular,
+        clearChaptersAndPlans: clearChaptersPlans,
+        clearHomeroomAndAttendance: clearHomeroomAttendance,
+        clearKokurikulerScores
+      });
+      setClearScoresResult({
+        show: true,
+        success: res.success,
+        message: res.message
+      });
+      setShowClearScoresConfirm(false);
+    } catch (err: any) {
+      setClearScoresResult({
+        show: true,
+        success: false,
+        message: `Gagal membersihkan nilai lama: ${err?.message || String(err)}`
+      });
+    } finally {
+      setIsClearingScores(false);
+    }
+  };
+
+  const isAdminUser = currentUser.role === 'admin';
+  const intraScoresCount =
+    (db?.scores?.length ?? 0) +
+    (db?.formativeAssessments?.length ?? 0) +
+    (db?.summativeAssessments?.length ?? 0) +
+    (db?.finalScoreConfigs?.length ?? 0);
+  const chaptersPlansCount =
+    (db?.learningChapters?.length ?? 0) + (db?.summativePlans?.length ?? 0);
+  const homeroomAttCount =
+    (db?.attendance?.length ?? 0) +
+    (db?.homeroomNotes?.length ?? 0) +
+    (db?.studentExtracurriculars?.length ?? 0);
+  const kokScoresCount =
+    (db?.kokurikulerScores?.length ?? 0) + (db?.kokurikulerDescriptions?.length ?? 0);
+  const totalOldScoreRecords =
+    intraScoresCount + chaptersPlansCount + homeroomAttCount + kokScoresCount;
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto animate-in fade-in duration-200">
@@ -748,6 +822,246 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
                 Reset ke Data Bawaan Sistem
               </button>
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Card 3: Bersihkan Semua Nilai Lama (Mulai dari Awal, Data Master Aman) */}
+      <div className="bg-white rounded-2xl p-6 border-2 border-emerald-200 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-emerald-100">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+              <Eraser className="w-5 h-5 text-emerald-600" />
+              Kosongkan / Bersihkan Semua Nilai Lama (Mulai dari Awal)
+            </div>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Gunakan fitur ini sebelum guru mulai mengisi nilai resmi dari nol. Seluruh data master (Siswa, Guru, Rombel, Mapel, Penugasan Mengajar, TP/CP, dan Akun Login) <strong>tetap aman dan tidak dihapus</strong>.
+            </p>
+          </div>
+          <span className={`px-3 py-1 rounded-full text-[11px] font-bold shrink-0 ${
+            totalOldScoreRecords === 0
+              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+              : 'bg-amber-100 text-amber-800 border border-amber-300'
+          }`}>
+            {totalOldScoreRecords === 0
+              ? 'Semua Nilai Sudah Bersih (0 data)'
+              : `${totalOldScoreRecords} Data Nilai / Asesmen Terdeteksi`}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+          {/* Left: Selectable score scopes to clear */}
+          <div className="rounded-xl bg-rose-50/50 border border-rose-200 p-4 space-y-2.5">
+            <div className="font-bold text-rose-900 flex items-center gap-1.5">
+              <Trash2 className="w-4 h-4 text-rose-600" />
+              Data Nilai Lama yang Akan Dikosongkan (Cloud + Lokal):
+            </div>
+
+            <label className="flex items-start gap-2.5 p-2 rounded-lg bg-white border border-rose-100 cursor-pointer hover:border-rose-300">
+              <input
+                type="checkbox"
+                checked={clearIntracurricular}
+                onChange={(e) => setClearIntracurricular(e.target.checked)}
+                disabled={isClearingScores}
+                className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+              />
+              <div className="flex-1">
+                <div className="font-bold text-slate-800 flex items-center justify-between gap-2">
+                  <span>Nilai Intrakurikuler, Formatif, Sumatif &amp; Deskripsi</span>
+                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-800">
+                    {intraScoresCount} data
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Menghapus nilai akhir rapor, SAS, nilai TP, KKTP 0/1 formatif, sumatif, dan notifikasi kirim nilai.
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-2 rounded-lg bg-white border border-rose-100 cursor-pointer hover:border-rose-300">
+              <input
+                type="checkbox"
+                checked={clearChaptersPlans}
+                onChange={(e) => setClearChaptersPlans(e.target.checked)}
+                disabled={isClearingScores}
+                className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+              />
+              <div className="flex-1">
+                <div className="font-bold text-slate-800 flex items-center justify-between gap-2">
+                  <span>Daftar BAB Materi &amp; Rencana Sumatif Lama</span>
+                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-800">
+                    {chaptersPlansCount} data
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Menghapus BAB uji coba di Menu 14 &amp; kolom BAB lama di Menu 15 agar guru membuat BAB baru yang rapi.
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-2 rounded-lg bg-white border border-rose-100 cursor-pointer hover:border-rose-300">
+              <input
+                type="checkbox"
+                checked={clearHomeroomAttendance}
+                onChange={(e) => setClearHomeroomAttendance(e.target.checked)}
+                disabled={isClearingScores}
+                className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+              />
+              <div className="flex-1">
+                <div className="font-bold text-slate-800 flex items-center justify-between gap-2">
+                  <span>Absensi, Catatan Wali Kelas &amp; Nilai Ekskul Siswa</span>
+                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-800">
+                    {homeroomAttCount} data
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Mengosongkan data Sakit/Izin/Alpa, catatan perkembangan wali kelas, dan predikat ekskul siswa lama.
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-2 rounded-lg bg-white border border-rose-100 cursor-pointer hover:border-rose-300">
+              <input
+                type="checkbox"
+                checked={clearKokurikulerScores}
+                onChange={(e) => setClearKokurikulerScores(e.target.checked)}
+                disabled={isClearingScores}
+                className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+              />
+              <div className="flex-1">
+                <div className="font-bold text-slate-800 flex items-center justify-between gap-2">
+                  <span>Nilai &amp; Deskripsi Kokurikuler</span>
+                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-800">
+                    {kokScoresCount} data
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Menghapus capaian dan deskripsi kokurikuler siswa (kelompok &amp; kegiatan kokurikuler tetap aman).
+                </p>
+              </div>
+            </label>
+          </div>
+
+          {/* Right: Master Data Guarantee + Action */}
+          <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-4 flex flex-col justify-between space-y-4">
+            <div className="space-y-2.5">
+              <div className="font-bold text-emerald-900 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                Data Master yang TETAP AMAN (Tidak Dihapus):
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div className="bg-white rounded-lg px-2.5 py-2 border border-emerald-100 flex items-center justify-between">
+                  <span className="text-slate-600">Data Siswa</span>
+                  <span className="font-bold text-emerald-800">{db?.students?.length ?? 0}</span>
+                </div>
+                <div className="bg-white rounded-lg px-2.5 py-2 border border-emerald-100 flex items-center justify-between">
+                  <span className="text-slate-600">Data Guru (GTK)</span>
+                  <span className="font-bold text-emerald-800">{db?.teachers?.length ?? 0}</span>
+                </div>
+                <div className="bg-white rounded-lg px-2.5 py-2 border border-emerald-100 flex items-center justify-between">
+                  <span className="text-slate-600">Rombel (Kelas)</span>
+                  <span className="font-bold text-emerald-800">{db?.classrooms?.length ?? 0}</span>
+                </div>
+                <div className="bg-white rounded-lg px-2.5 py-2 border border-emerald-100 flex items-center justify-between">
+                  <span className="text-slate-600">Mata Pelajaran</span>
+                  <span className="font-bold text-emerald-800">{db?.subjects?.length ?? 0}</span>
+                </div>
+                <div className="bg-white rounded-lg px-2.5 py-2 border border-emerald-100 flex items-center justify-between">
+                  <span className="text-slate-600">Penugasan Guru</span>
+                  <span className="font-bold text-emerald-800">{db?.teachingAssignments?.length ?? 0}</span>
+                </div>
+                <div className="bg-white rounded-lg px-2.5 py-2 border border-emerald-100 flex items-center justify-between">
+                  <span className="text-slate-600">Daftar TP / CP</span>
+                  <span className="font-bold text-emerald-800">{db?.learningObjectives?.length ?? 0}</span>
+                </div>
+                <div className="bg-white rounded-lg px-2.5 py-2 border border-emerald-100 flex items-center justify-between col-span-2">
+                  <span className="text-slate-600">Akun Pengguna &amp; Profil Sekolah</span>
+                  <span className="font-bold text-emerald-800">{db?.users?.length ?? 0} akun + Profil</span>
+                </div>
+              </div>
+
+              {assessmentPolicy?.scoresClearedAt && (
+                <div className="p-2.5 rounded-lg bg-white border border-emerald-200 text-[11px] text-emerald-900 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    Terakhir dibersihkan: <strong>{new Date(assessmentPolicy.scoresClearedAt).toLocaleString('id-ID')}</strong>
+                    {assessmentPolicy.scoresClearedBy ? ` oleh ${assessmentPolicy.scoresClearedBy}` : ''}.
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {clearScoresResult.show && (
+              <div className={`p-3 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+                clearScoresResult.success
+                  ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                  : 'bg-rose-100 border-rose-300 text-rose-900'
+              }`}>
+                {clearScoresResult.success ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                )}
+                <span>{clearScoresResult.message}</span>
+              </div>
+            )}
+
+            {!isAdminUser ? (
+              <div className="p-3 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 text-[11px] flex items-center gap-2">
+                <Lock className="w-4 h-4 shrink-0" />
+                Hanya Administrator yang dapat mengosongkan seluruh nilai lama.
+              </div>
+            ) : showClearScoresConfirm ? (
+              <div className="p-3.5 rounded-xl bg-white border-2 border-rose-300 space-y-2.5 shadow-xs">
+                <div className="flex items-start gap-2 text-rose-800 text-[11px]">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="block text-rose-950">Konfirmasi Pembersihan Nilai Lama</strong>
+                    Seluruh nilai yang dicentang akan dihapus permanen dari browser ini dan Cloud Firestore. Disarankan mengunduh backup JSON terlebih dahulu.
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onBackupDatabase}
+                    disabled={isClearingScores}
+                    className="px-3 py-1.5 rounded-lg border border-blue-300 bg-blue-50 text-blue-800 font-bold text-[11px] flex items-center gap-1.5 hover:bg-blue-100"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Unduh Backup (.json) Dulu
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowClearScoresConfirm(false)}
+                    disabled={isClearingScores}
+                    className="py-2 rounded-lg border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmClearScores}
+                    disabled={isClearingScores}
+                    className="py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-60"
+                  >
+                    <Eraser className={`w-3.5 h-3.5 ${isClearingScores ? 'animate-spin' : ''}`} />
+                    {isClearingScores ? 'Membersihkan...' : 'Ya, Kosongkan Sekarang'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowClearScoresConfirm(true)}
+                disabled={!onPurgeScoresOnly || isClearingScores}
+                className="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition disabled:opacity-50"
+              >
+                <Eraser className="w-4 h-4" />
+                Kosongkan Semua Nilai Lama (Mulai dari Awal)
+              </button>
+            )}
           </div>
         </div>
       </div>

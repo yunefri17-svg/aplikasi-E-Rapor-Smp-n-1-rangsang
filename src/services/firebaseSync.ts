@@ -787,13 +787,15 @@ export async function wipeFirestoreMasterCollections(): Promise<void> {
       const snap = await getDocs(collection(db, collName));
       if (snap.empty) continue;
 
-      const batch = writeBatch(db);
-      snap.docs.forEach((doc) => {
-        // Safety: never wipe the admin account if it somehow has a teacherId link (unlikely but safe)
-        // For 'users' collection, we just wipe everything, and App.tsx will sync back the filtered users.
-        batch.delete(doc.ref);
-      });
-      await batch.commit();
+      const BATCH_SIZE = 350;
+      for (let i = 0; i < snap.docs.length; i += BATCH_SIZE) {
+        const chunk = snap.docs.slice(i, i + BATCH_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((docSnap) => {
+          batch.delete(docSnap.ref);
+        });
+        await withTimeout(batch.commit(), 20000);
+      }
     }
     
     updateSyncState({ status: 'connected', message: 'Cloud master data dibersihkan.' });
@@ -804,6 +806,239 @@ export async function wipeFirestoreMasterCollections(): Promise<void> {
     }
     console.error('Failed to wipe firestore collections:', err);
     throw err;
+  }
+}
+
+export interface WipeScoresCloudOptions {
+  clearIntracurricularScores?: boolean;
+  clearChaptersAndPlans?: boolean;
+  clearHomeroomAndAttendance?: boolean;
+  clearKokurikulerScores?: boolean;
+  updatedPolicy?: AssessmentPolicyConfig;
+  clearedBy?: string;
+}
+
+export interface WipeScoresCloudResult {
+  success: boolean;
+  deletedCount: number;
+  quotaExceeded?: boolean;
+  warnings?: string[];
+  error?: string;
+}
+
+/**
+ * Wipes ONLY score, assessment, chapter/plan, attendance, homeroom note, extracurricular score,
+ * and kokurikuler score/description collections in Cloud Firestore (in <= 350 doc chunks)
+ * while strictly preserving all master data (students, teachers, classrooms, subjects, TP/CP,
+ * teaching assignments, users, and school profile).
+ */
+export async function wipeFirestoreScoresCollections(
+  options: WipeScoresCloudOptions = {},
+  onProgress?: (msg: string) => void
+): Promise<WipeScoresCloudResult> {
+  if (isCloudQuotaExhausted) {
+    return {
+      success: false,
+      deletedCount: 0,
+      quotaExceeded: true,
+      error:
+        'Batas kuota harian Cloud Firebase tercapai. Nilai lokal sudah dikosongkan; ulangi pembersihan Cloud saat kuota pulih.'
+    };
+  }
+
+  const {
+    clearIntracurricularScores = true,
+    clearChaptersAndPlans = true,
+    clearHomeroomAndAttendance = true,
+    clearKokurikulerScores = true,
+    updatedPolicy,
+    clearedBy = 'Administrator'
+  } = options;
+
+  let deletedCount = 0;
+  const warnings: string[] = [];
+
+  try {
+    await ensureFirebaseAuth();
+    updateSyncState({ status: 'syncing', message: 'Membersihkan seluruh nilai lama di Cloud Firestore...' });
+
+    const collectionsToWipe: string[] = [
+      ...(clearIntracurricularScores
+        ? [
+            'assessment_scores',
+            'formative_assessments',
+            'summative_assessments',
+            'final_score_configs',
+            'notifications'
+          ]
+        : []),
+      ...(clearChaptersAndPlans ? ['summative_chapters', 'summative_plans'] : []),
+      ...(clearHomeroomAndAttendance ? ['attendance', 'homeroom_notes', 'student_extracurriculars'] : []),
+      ...(clearKokurikulerScores ? ['kokurikuler_scores', 'kokurikuler_descriptions'] : [])
+    ];
+
+    for (const collName of collectionsToWipe) {
+      onProgress?.(`Membersihkan data ${collName} di Cloud Firestore...`);
+      let snap;
+      try {
+        snap = await withTimeout(getDocs(collection(db, collName)), 20000);
+      } catch (readErr: any) {
+        if (isQuotaExceededError(readErr)) {
+          await markQuotaExceeded(readErr?.message);
+          return {
+            success: false,
+            deletedCount,
+            quotaExceeded: true,
+            warnings,
+            error: 'Batas kuota harian Cloud Firebase tercapai saat membaca koleksi nilai.'
+          };
+        }
+        const code = String(readErr?.code || '').toLowerCase();
+        const msg = String(readErr?.message || '').toLowerCase();
+        if (collName === 'summative_plans' && (code.includes('permission-denied') || msg.includes('permission'))) {
+          continue;
+        }
+        warnings.push(`Koleksi ${collName} dilewati (${readErr?.message || 'gagal membaca'}).`);
+        continue;
+      }
+
+      if (!snap || snap.empty) continue;
+
+      const BATCH_SIZE = 350;
+      for (let i = 0; i < snap.docs.length; i += BATCH_SIZE) {
+        const chunk = snap.docs.slice(i, i + BATCH_SIZE);
+        try {
+          const batch = writeBatch(db);
+          chunk.forEach((docSnap) => {
+            batch.delete(docSnap.ref);
+          });
+          await withTimeout(batch.commit(), 20000);
+          deletedCount += chunk.length;
+        } catch (batchErr: any) {
+          if (isQuotaExceededError(batchErr)) {
+            await markQuotaExceeded(batchErr?.message);
+            return {
+              success: false,
+              deletedCount,
+              quotaExceeded: true,
+              warnings,
+              error: 'Batas kuota harian Cloud Firebase tercapai saat menghapus nilai.'
+            };
+          }
+          let skippedLocked = 0;
+          for (const docSnap of chunk) {
+            try {
+              await withTimeout(deleteDoc(docSnap.ref), 10000);
+              deletedCount += 1;
+            } catch (docErr: any) {
+              if (isQuotaExceededError(docErr)) {
+                await markQuotaExceeded(docErr?.message);
+                return {
+                  success: false,
+                  deletedCount,
+                  quotaExceeded: true,
+                  warnings,
+                  error: 'Batas kuota harian Cloud Firebase tercapai saat menghapus nilai.'
+                };
+              }
+              skippedLocked += 1;
+            }
+          }
+          if (skippedLocked > 0) {
+            warnings.push(`${skippedLocked} dokumen pada ${collName} terkunci dan tidak dapat dihapus.`);
+          }
+        }
+      }
+    }
+
+    // Clear stale score/chapter tombstones so deleted IDs don't bloat tombstones doc
+    const wipedTombstoneKeys = [
+      ...(clearIntracurricularScores
+        ? ['formative_assessments', 'summative_assessments', 'assessment_scores']
+        : []),
+      ...(clearChaptersAndPlans
+        ? ['summative_chapters', 'learningChapters', 'summative_plans', 'summativePlans']
+        : []),
+      ...(clearHomeroomAndAttendance ? ['student_extracurriculars'] : [])
+    ];
+    if (wipedTombstoneKeys.length > 0) {
+      const currentTombstones = getDeletedEntityIds();
+      const patch: Record<string, string[]> = {};
+      wipedTombstoneKeys.forEach((k) => {
+        currentTombstones[k] = [];
+        patch[k] = [];
+      });
+      inMemoryTombstones = currentTombstones;
+      try {
+        localStorage.setItem(DELETED_ENTITIES_KEY, JSON.stringify(currentTombstones));
+      } catch {}
+      await setDoc(doc(db, 'application_settings', 'tombstones'), patch, { merge: true }).catch(() => {});
+    }
+
+    const nowIso = new Date().toISOString();
+    await withTimeout(
+      setDoc(
+        doc(db, 'application_settings', 'assessment_policy'),
+        cleanForFirestore(
+          updatedPolicy || {
+            scoresClearedAt: nowIso,
+            scoresClearedBy: clearedBy,
+            updatedAt: nowIso,
+            updatedBy: clearedBy
+          }
+        ),
+        { merge: true }
+      ),
+      15000
+    );
+
+    await withTimeout(
+      setDoc(
+        doc(db, 'application_settings', 'app_state'),
+        {
+          lastUpdated: nowIso,
+          scoresClearedAt: nowIso,
+          scoresClearedBy: clearedBy
+        },
+        { merge: true }
+      ),
+      15000
+    ).catch(() => {});
+
+    const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    updateSyncState({
+      status: 'synced',
+      lastSyncTime: nowStr,
+      message: `Seluruh nilai lama berhasil dikosongkan (${deletedCount} dokumen cloud dihapus).`
+    });
+
+    return {
+      success: true,
+      deletedCount,
+      warnings: warnings.length > 0 ? warnings : undefined
+    };
+  } catch (err: any) {
+    if (isQuotaExceededError(err)) {
+      await markQuotaExceeded(err?.message);
+      return {
+        success: false,
+        deletedCount,
+        quotaExceeded: true,
+        warnings,
+        error: 'Batas kuota harian Cloud Firebase tercapai.'
+      };
+    }
+    const errMsg = err?.message || String(err);
+    updateSyncState({
+      status: 'error',
+      message: `Gagal membersihkan nilai lama di Cloud: ${errMsg}`
+    });
+    return {
+      success: false,
+      deletedCount,
+      warnings: warnings.length > 0 ? warnings : undefined,
+      error: errMsg
+    };
   }
 }
 

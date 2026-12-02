@@ -315,7 +315,10 @@ export function authorizeSensitiveAdminAction(params: {
     };
   }
   if (authContext?.verificationStatus === 'unverified_anonymous_fallback') {
-    const isBoundAdmin = Boolean(!authContext.boundUserId || authContext.boundUserId === user.id);
+    const isBoundAdmin = Boolean(
+      (!authContext.boundUserId || authContext.boundUserId === user.id) &&
+        (!authContext.boundRole || authContext.boundRole === 'admin')
+    );
     if (allowBoundAdminFallback && isBoundAdmin) {
       return { allowed: true, readOnly: false, isUnverifiedFallback: true };
     }

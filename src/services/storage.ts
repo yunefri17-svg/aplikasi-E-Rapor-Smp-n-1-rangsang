@@ -42,17 +42,10 @@ import {
   initialStudents,
   initialLearningObjectives,
   initialExtracurriculars,
-  initialScores,
-  initialAttendance,
-  initialStudentExtracurriculars,
-  initialHomeroomNotes,
   initialUsers,
   initialAuditLogs,
   initialTeachingAssignments,
-  initialFormativeAssessments,
-  initialSummativeAssessments,
   initialKKTPConfigs,
-  initialFinalScoreConfigs,
   initialAcademicYears,
   initialStudentMutations,
   initialStudentAchievements,
@@ -76,6 +69,25 @@ import {
 import { ensureElectiveCodingSubject } from '../utils/electiveSubjectHelper';
 
 const STORAGE_KEY = 'erapor_smpn1rangsang_db_v3';
+const SCORES_CLEARED_FLAG_KEY = 'erapor_scores_cleared_v1';
+
+export const isScoresClearedLocally = (): boolean => {
+  try {
+    return localStorage.getItem(SCORES_CLEARED_FLAG_KEY) === 'true';
+  } catch {
+    return false;
+  }
+};
+
+export const setScoresClearedLocally = (cleared: boolean): void => {
+  try {
+    if (cleared) {
+      localStorage.setItem(SCORES_CLEARED_FLAG_KEY, 'true');
+    } else {
+      localStorage.removeItem(SCORES_CLEARED_FLAG_KEY);
+    }
+  } catch {}
+};
 
 export interface AppDatabase {
   schoolProfile: SchoolProfile;
@@ -160,6 +172,50 @@ const filterDeletedChapters = (list: LearningChapter[]): LearningChapter[] => {
   }
 };
 
+export const ARIF_ADMIN_USER_ID = 'usr-admin-arif';
+export const ARIF_ADMIN_USER: User = {
+  id: ARIF_ADMIN_USER_ID,
+  username: 'arifputrariau@gmail.com',
+  name: 'Arif Putra Riau',
+  role: 'admin',
+  status: 'active'
+};
+
+const isUserTombstonedLocally = (userId: string): boolean => {
+  try {
+    const rawTombstones = localStorage.getItem(DELETED_ENTITIES_KEY);
+    if (!rawTombstones) return false;
+    const parsed = JSON.parse(rawTombstones) as Record<string, string[]>;
+    const deleted = new Set<string>([
+      ...(Array.isArray(parsed.users) ? parsed.users : [])
+    ]);
+    const sanitized = String(userId).replace(/[\/\s#\[\]*?]/g, '_');
+    return deleted.has(userId) || deleted.has(sanitized);
+  } catch {
+    return false;
+  }
+};
+
+export const ensureConfiguredAdminUsers = (
+  users: User[],
+  isDeleted?: (id: string) => boolean
+): User[] => {
+  const list = Array.isArray(users) ? [...users] : [];
+  const exists = list.some(
+    (u) =>
+      u &&
+      (u.id === ARIF_ADMIN_USER_ID ||
+        (u.username || '').trim().toLowerCase() === ARIF_ADMIN_USER.username)
+  );
+  const tombstoned = isDeleted
+    ? isDeleted(ARIF_ADMIN_USER_ID)
+    : isUserTombstonedLocally(ARIF_ADMIN_USER_ID);
+  if (!exists && !tombstoned) {
+    list.push({ ...ARIF_ADMIN_USER });
+  }
+  return list;
+};
+
 const filterDeletedSummativePlans = (list: SummativeAssessmentPlan[]): SummativeAssessmentPlan[] => {
   try {
     const rawTombstones = localStorage.getItem(DELETED_ENTITIES_KEY);
@@ -219,6 +275,7 @@ export const loadDatabase = (): AppDatabase => {
         }
       }
 
+      const locallyCleared = isScoresClearedLocally();
       const initialDb: AppDatabase = {
         schoolProfile: syncProfileAcademicYear(initialSchoolProfile),
         curricula: initialCurricula,
@@ -227,11 +284,11 @@ export const loadDatabase = (): AppDatabase => {
         classrooms: initialClassrooms,
         students: initialStudents,
         learningObjectives: filterDeletedObjectives(initialLearningObjectives),
-        scores: initialScores,
-        attendance: initialAttendance,
+        scores: [],
+        attendance: [],
         extracurriculars: initialExtracurriculars,
-        studentExtracurriculars: initialStudentExtracurriculars,
-        homeroomNotes: initialHomeroomNotes,
+        studentExtracurriculars: [],
+        homeroomNotes: [],
         users: initialUsers,
         auditLogs: initialAuditLogs,
         notifications: [],
@@ -239,10 +296,10 @@ export const loadDatabase = (): AppDatabase => {
         teachingAssignments: initialTeachingAssignments,
         learningChapters: [],
         summativePlans: [],
-        formativeAssessments: initialFormativeAssessments,
-        summativeAssessments: initialSummativeAssessments,
+        formativeAssessments: [],
+        summativeAssessments: [],
         kktpConfigs: initialKKTPConfigs,
-        finalScoreConfigs: initialFinalScoreConfigs,
+        finalScoreConfigs: [],
         academicYears: initialAcademicYears,
         studentMutations: initialStudentMutations,
         studentAchievements: initialStudentAchievements,
@@ -253,7 +310,12 @@ export const loadDatabase = (): AppDatabase => {
         kokurikulerActivities: [],
         kokurikulerScores: [],
         kokurikulerDescriptions: [],
-        assessmentPolicy: DEFAULT_ASSESSMENT_POLICY
+        assessmentPolicy: locallyCleared
+          ? {
+              ...DEFAULT_ASSESSMENT_POLICY,
+              scoresClearedAt: new Date().toISOString()
+            }
+          : DEFAULT_ASSESSMENT_POLICY
       };
       saveDatabase(initialDb);
       return initialDb;
@@ -267,7 +329,11 @@ export const loadDatabase = (): AppDatabase => {
     } catch {}
 
     const parsed = JSON.parse(raw);
-    
+    const scoresCleared = isScoresClearedLocally() || Boolean(parsed?.assessmentPolicy?.scoresClearedAt);
+    if (scoresCleared) {
+      setScoresClearedLocally(true);
+    }
+
     // Automatically advance academic year if autoAcademicYear is true
     const activeProfile = syncProfileAcademicYear({
       ...(parsed.schoolProfile || initialSchoolProfile),
@@ -288,47 +354,13 @@ export const loadDatabase = (): AppDatabase => {
         parentPhone: s.parentPhone || init?.parentPhone || '0813-7002-2202'
       };
     });
-    
-    // Ensure 2026/2027 data exists alongside historic years without deleting past data
-    let scores = parsed.scores || initialScores;
-    const hasCurrentYearScores = scores.some(
-      (s: AssessmentScore) => s.academicYear === activeProfile.activeAcademicYear
-    );
-    if (!hasCurrentYearScores && activeProfile.activeAcademicYear === '2026/2027') {
-      const clonedCurrent = initialScores.map((s) => ({
-        ...s,
-        id: `sc-26-${s.studentId}-${s.subjectId}`,
-        academicYear: '2026/2027',
-        updatedAt: '2026-10-25 10:00'
-      }));
-      scores = [...scores, ...clonedCurrent];
-    }
 
-    let attendance = parsed.attendance || initialAttendance;
-    const hasCurrentYearAtt = attendance.some(
-      (a: Attendance) => a.academicYear === activeProfile.activeAcademicYear
-    );
-    if (!hasCurrentYearAtt && activeProfile.activeAcademicYear === '2026/2027') {
-      const clonedAtt = initialAttendance.map((a) => ({
-        ...a,
-        id: `att-26-${a.studentId}`,
-        academicYear: '2026/2027'
-      }));
-      attendance = [...attendance, ...clonedAtt];
-    }
-
-    let homeroomNotes = parsed.homeroomNotes || initialHomeroomNotes;
-    const hasCurrentYearNotes = homeroomNotes.some(
-      (n: HomeroomNote) => n.academicYear === activeProfile.activeAcademicYear
-    );
-    if (!hasCurrentYearNotes && activeProfile.activeAcademicYear === '2026/2027') {
-      const clonedNotes = initialHomeroomNotes.map((n) => ({
-        ...n,
-        id: `hn-26-${n.studentId}`,
-        academicYear: '2026/2027'
-      }));
-      homeroomNotes = [...homeroomNotes, ...clonedNotes];
-    }
+    const scores: AssessmentScore[] = Array.isArray(parsed.scores) ? parsed.scores : [];
+    const attendance: Attendance[] = Array.isArray(parsed.attendance) ? parsed.attendance : [];
+    const homeroomNotes: HomeroomNote[] = Array.isArray(parsed.homeroomNotes) ? parsed.homeroomNotes : [];
+    const studentExtracurriculars: StudentExtracurricular[] = Array.isArray(parsed.studentExtracurriculars)
+      ? parsed.studentExtracurriculars
+      : [];
 
     let loadedTeachers: Teacher[] = parsed.teachers || initialTeachers;
 
@@ -350,11 +382,11 @@ export const loadDatabase = (): AppDatabase => {
         scores,
         attendance,
         extracurriculars: parsed.extracurriculars || initialExtracurriculars,
-        studentExtracurriculars: parsed.studentExtracurriculars || initialStudentExtracurriculars,
+        studentExtracurriculars,
         homeroomNotes,
-        users: parsed.users || initialUsers,
+        users: ensureConfiguredAdminUsers(parsed.users || initialUsers),
         auditLogs: parsed.auditLogs || initialAuditLogs,
-        notifications: parsed.notifications || [],
+        notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
         descriptionBank: mergeDescriptionBankWithDefaults(parsed.descriptionBank),
         teachingAssignments: loadedTeachingAssignments,
         learningChapters: filterDeletedChapters(
@@ -363,10 +395,10 @@ export const loadDatabase = (): AppDatabase => {
         summativePlans: filterDeletedSummativePlans(
           Array.isArray(parsed.summativePlans) ? parsed.summativePlans : []
         ),
-        formativeAssessments: parsed.formativeAssessments?.length ? parsed.formativeAssessments : initialFormativeAssessments,
-        summativeAssessments: parsed.summativeAssessments?.length ? parsed.summativeAssessments : initialSummativeAssessments,
-        kktpConfigs: parsed.kktpConfigs?.length ? parsed.kktpConfigs : initialKKTPConfigs,
-        finalScoreConfigs: parsed.finalScoreConfigs?.length ? parsed.finalScoreConfigs : initialFinalScoreConfigs,
+        formativeAssessments: Array.isArray(parsed.formativeAssessments) ? parsed.formativeAssessments : [],
+        summativeAssessments: Array.isArray(parsed.summativeAssessments) ? parsed.summativeAssessments : [],
+        kktpConfigs: Array.isArray(parsed.kktpConfigs) ? parsed.kktpConfigs : initialKKTPConfigs,
+        finalScoreConfigs: Array.isArray(parsed.finalScoreConfigs) ? parsed.finalScoreConfigs : [],
         academicYears: parsed.academicYears?.length ? parsed.academicYears : initialAcademicYears,
         studentMutations: parsed.studentMutations?.length ? parsed.studentMutations : initialStudentMutations,
         studentAchievements: parsed.studentAchievements?.length ? parsed.studentAchievements : initialStudentAchievements,
@@ -397,11 +429,11 @@ export const loadDatabase = (): AppDatabase => {
       classrooms: initialClassrooms,
       students: initialStudents,
       learningObjectives: filterDeletedObjectives(initialLearningObjectives),
-      scores: initialScores,
-      attendance: initialAttendance,
+      scores: [],
+      attendance: [],
       extracurriculars: initialExtracurriculars,
-      studentExtracurriculars: initialStudentExtracurriculars,
-      homeroomNotes: initialHomeroomNotes,
+      studentExtracurriculars: [],
+      homeroomNotes: [],
       users: initialUsers,
       auditLogs: initialAuditLogs,
       notifications: [],
@@ -411,7 +443,7 @@ export const loadDatabase = (): AppDatabase => {
       summativePlans: [],
       formativeAssessments: [],
       summativeAssessments: [],
-      kktpConfigs: [],
+      kktpConfigs: initialKKTPConfigs,
       finalScoreConfigs: [],
       academicYears: initialAcademicYears,
       studentMutations: initialStudentMutations,
@@ -681,6 +713,76 @@ export const syncHomeroomAssignment = (
   return updatedDb;
 };
 
+export interface PurgeScoresOptions {
+  clearIntracurricularScores?: boolean;
+  clearChaptersAndPlans?: boolean;
+  clearHomeroomAndAttendance?: boolean;
+  clearKokurikulerScores?: boolean;
+  clearedBy?: string;
+}
+
+/**
+ * Purges ONLY old scores, assessments, descriptions, attendance, homeroom notes, and extracurricular scores
+ * while strictly preserving master data (students, teachers, classrooms, subjects, teaching assignments,
+ * learning objectives/TP, users, school profile, and academic year configuration).
+ */
+export const purgeAllScoresAndAssessments = (
+  db: AppDatabase,
+  options: PurgeScoresOptions = {}
+): AppDatabase => {
+  const {
+    clearIntracurricularScores = true,
+    clearChaptersAndPlans = true,
+    clearHomeroomAndAttendance = true,
+    clearKokurikulerScores = true,
+    clearedBy = 'Administrator'
+  } = options;
+
+  const nowIso = new Date().toISOString();
+  setScoresClearedLocally(true);
+
+  const updatedPolicy = normalizeAssessmentPolicy({
+    ...(db.assessmentPolicy || DEFAULT_ASSESSMENT_POLICY),
+    scoresClearedAt: nowIso,
+    scoresClearedBy: clearedBy,
+    updatedAt: nowIso,
+    updatedBy: clearedBy
+  });
+
+  return {
+    ...db,
+    ...(clearIntracurricularScores
+      ? {
+          scores: [],
+          formativeAssessments: [],
+          summativeAssessments: [],
+          finalScoreConfigs: [],
+          notifications: []
+        }
+      : {}),
+    ...(clearChaptersAndPlans
+      ? {
+          learningChapters: [],
+          summativePlans: []
+        }
+      : {}),
+    ...(clearHomeroomAndAttendance
+      ? {
+          attendance: [],
+          homeroomNotes: [],
+          studentExtracurriculars: []
+        }
+      : {}),
+    ...(clearKokurikulerScores
+      ? {
+          kokurikulerScores: [],
+          kokurikulerDescriptions: []
+        }
+      : {}),
+    assessmentPolicy: updatedPolicy
+  };
+};
+
 /**
  * Specifically purges students, teachers, and non-admin simulated user accounts.
  * This is used for a "fresh start" of school data.
@@ -794,6 +896,8 @@ export const syncUsersWithTeachers = (db: AppDatabase): AppDatabase => {
       role: t.isHomeroom ? 'walikelas' : 'guru'
     };
   });
+
+  updatedDb.users = ensureConfiguredAdminUsers(updatedDb.users);
 
   return updatedDb;
 };
