@@ -25,14 +25,18 @@ import {
   ShieldAlert,
   Lock,
   ArrowRight,
-  Info
+  Info,
+  Copy
 } from 'lucide-react';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortSubjects } from '../utils/subjectSort';
 import { getAvailableAcademicYears } from '../utils/academicYear';
 import { getVisibleSubjectsForUser } from '../utils/teacherAssignmentHelper';
 import { filterObjectivesForContext } from '../utils/tpAnalysisAndDescription';
-import { suggestNextTpCode } from '../utils/assessmentCalculation';
+import {
+  buildCopiedObjectivesForTargetClasses,
+  suggestNextTpCode
+} from '../utils/assessmentCalculation';
 import {
   authorizeSubjectAssessmentWrite,
   checkLearningObjectiveInUse,
@@ -156,53 +160,43 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
     if (currentUser.role === 'walikelas' && currentUser.classId) {
       return sorted.filter((c) => c.id === currentUser.classId);
     }
-    return sorted;
+    return [];
   }, [classrooms, authScope, currentUser]);
 
-  const availableGrades = useMemo(() => {
-    const grades = Array.from(
-      new Set(visibleClassrooms.map((c) => String(c.gradeLevel)).filter(Boolean))
-    ).sort();
-    return grades.length > 0 ? grades : ['7', '8', '9'];
-  }, [visibleClassrooms]);
-
-  const [selectedGradeLevel, setSelectedGradeLevel] = useState<string>(availableGrades[0] || '7');
+  const [selectedClassId, setSelectedClassId] = useState<string>(visibleClassrooms[0]?.id || '');
 
   useEffect(() => {
-    if (availableGrades.length > 0 && !availableGrades.includes(selectedGradeLevel)) {
-      setSelectedGradeLevel(availableGrades[0]);
+    if (visibleClassrooms.length > 0 && !visibleClassrooms.some((c) => c.id === selectedClassId)) {
+      setSelectedClassId(visibleClassrooms[0].id);
+    } else if (visibleClassrooms.length === 0 && selectedClassId !== '') {
+      setSelectedClassId('');
     }
-  }, [availableGrades, selectedGradeLevel]);
+  }, [visibleClassrooms, selectedClassId]);
+
+  const selectedClassroom = useMemo(
+    () => classrooms.find((c) => c.id === selectedClassId),
+    [classrooms, selectedClassId]
+  );
+
+  const selectedGradeLevel = String(selectedClassroom?.gradeLevel || '7');
 
   const selectedSubject = useMemo(
     () => subjects.find((s) => s.id === selectedSubjectId),
     [subjects, selectedSubjectId]
   );
 
-  const representativeClassId = useMemo(() => {
-    const writableSet = new Set(authScope.writableClassIds);
-    const writableInGrade = visibleClassrooms.find(
-      (c) => String(c.gradeLevel) === String(selectedGradeLevel) && writableSet.has(c.id)
-    );
-    if (writableInGrade) return writableInGrade.id;
-    const anyInGrade = visibleClassrooms.find(
-      (c) => String(c.gradeLevel) === String(selectedGradeLevel)
-    );
-    return anyInGrade?.id;
-  }, [authScope.writableClassIds, visibleClassrooms, selectedGradeLevel]);
-
   const writeAuth = useMemo(() => {
-    if (!selectedSubjectId) {
+    if (!selectedSubjectId || !selectedClassId) {
       return {
         allowed: false,
         readOnly: true,
-        reason: 'Pilih Mata Pelajaran terlebih dahulu.'
+        reason: 'Pilih Mata Pelajaran dan Kelas / Rombel terlebih dahulu.'
       };
     }
     return authorizeSubjectAssessmentWrite({
       user: currentUser,
       subjectId: selectedSubjectId,
-      classId: representativeClassId,
+      classId: selectedClassId,
       academicYear: selectedYear,
       semester: selectedSemester,
       teachers,
@@ -213,7 +207,7 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
   }, [
     currentUser,
     selectedSubjectId,
-    representativeClassId,
+    selectedClassId,
     selectedYear,
     selectedSemester,
     teachers,
@@ -223,18 +217,66 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
   ]);
 
   const subjectYearObjectives = useMemo(() => {
-    if (!selectedSubjectId) return [];
+    if (!selectedSubjectId || !selectedClassId) return [];
     return filterObjectivesForContext(learningObjectives, {
       subjectId: selectedSubjectId,
       gradeLevel: selectedGradeLevel,
+      classId: selectedClassId,
       semester: selectedSemester,
       academicYear: selectedYear
     });
-  }, [learningObjectives, selectedSubjectId, selectedGradeLevel, selectedSemester, selectedYear]);
+  }, [
+    learningObjectives,
+    selectedSubjectId,
+    selectedGradeLevel,
+    selectedClassId,
+    selectedSemester,
+    selectedYear
+  ]);
+
+  const writableOtherClassrooms = useMemo(() => {
+    if (!selectedSubjectId || !selectedClassId) return [];
+    return visibleClassrooms.filter((cls) => {
+      if (cls.id === selectedClassId) return false;
+      return authorizeSubjectAssessmentWrite({
+        user: currentUser,
+        subjectId: selectedSubjectId,
+        classId: cls.id,
+        academicYear: selectedYear,
+        semester: selectedSemester,
+        teachers,
+        teachingAssignments,
+        assessmentPolicy,
+        authContext
+      }).allowed;
+    });
+  }, [
+    visibleClassrooms,
+    selectedClassId,
+    selectedSubjectId,
+    currentUser,
+    selectedYear,
+    selectedSemester,
+    teachers,
+    teachingAssignments,
+    assessmentPolicy,
+    authContext
+  ]);
+
+  const parallelSameGradeClassrooms = useMemo(
+    () =>
+      writableOtherClassrooms.filter(
+        (cls) => String(cls.gradeLevel) === String(selectedGradeLevel)
+      ),
+    [writableOtherClassrooms, selectedGradeLevel]
+  );
 
   const [editingTpId, setEditingTpId] = useState<string | null>(null);
   const [tpMateriInput, setTpMateriInput] = useState('');
   const [tpDescInput, setTpDescInput] = useState('');
+  const [applyToParallelClasses, setApplyToParallelClasses] = useState(false);
+  const [isCopyPanelOpen, setIsCopyPanelOpen] = useState(false);
+  const [copyTargetClassIds, setCopyTargetClassIds] = useState<string[]>([]);
   const [tpFormError, setTpFormError] = useState<string | null>(null);
   const [pendingDeleteTp, setPendingDeleteTp] = useState<{
     tp: LearningObjective;
@@ -244,6 +286,16 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
     type: 'success' | 'error' | 'warning';
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    setEditingTpId(null);
+    setTpMateriInput('');
+    setTpDescInput('');
+    setTpFormError(null);
+    setPendingDeleteTp(null);
+    setIsCopyPanelOpen(false);
+    setCopyTargetClassIds([]);
+  }, [selectedClassId, selectedSubjectId, selectedYear, selectedSemester]);
 
   const handleStartEditTp = (tp: LearningObjective) => {
     setEditingTpId(tp.id);
@@ -262,7 +314,7 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
 
   const handleSaveTpForm = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onSaveObjective || !writeAuth.allowed || !selectedSubjectId) return;
+    if (!onSaveObjective || !writeAuth.allowed || !selectedSubjectId || !selectedClassroom) return;
 
     const cleanDesc = tpDescInput.trim();
     if (!cleanDesc) {
@@ -270,7 +322,7 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
       return;
     }
 
-    const gradeLevel = (selectedGradeLevel as '7' | '8' | '9') || '7';
+    const gradeLevel = (selectedClassroom.gradeLevel as '7' | '8' | '9') || '7';
     const existingObj = editingTpId
       ? learningObjectives.find((o) => o.id === editingTpId)
       : undefined;
@@ -282,10 +334,10 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
     const payload: LearningObjective = {
       id:
         existingObj?.id ||
-        `tp-${selectedSubjectId}-${gradeLevel}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        `tp-${selectedSubjectId}-${selectedClassroom.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       curriculumId: existingObj?.curriculumId || 'cur-merdeka',
       subjectId: selectedSubjectId,
-      classId: existingObj?.classId,
+      classId: existingObj ? existingObj.classId : selectedClassroom.id,
       gradeLevel: existingObj?.gradeLevel || gradeLevel,
       code: internalCode,
       materi: tpMateriInput.trim() || undefined,
@@ -315,15 +367,127 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
       return;
     }
 
+    let parallelSummary = '';
+    if (!existingObj && applyToParallelClasses && parallelSameGradeClassrooms.length > 0) {
+      const copyRes = buildCopiedObjectivesForTargetClasses({
+        sourceObjectives: [payload],
+        allObjectives: learningObjectives,
+        targetClassrooms: parallelSameGradeClassrooms,
+        subjectId: selectedSubjectId,
+        academicYear: selectedYear,
+        semester: selectedSemester,
+        createdByTeacherId: payload.createdByTeacherId || 'admin',
+        updatedBy: currentUser.name
+      });
+
+      const savedTargetNames: string[] = [];
+      for (const targetTp of copyRes.payloads) {
+        const subRes = onSaveObjective(targetTp);
+        if (!subRes || typeof subRes !== 'object' || !('success' in subRes) || subRes.success) {
+          const targetCls = parallelSameGradeClassrooms.find((c) => c.id === targetTp.classId);
+          if (targetCls) savedTargetNames.push(formatClassLabel(targetCls.name));
+        }
+      }
+      if (savedTargetNames.length > 0) {
+        parallelSummary = ` dan otomatis disalin ke ${savedTargetNames.join(', ')}`;
+      }
+    }
+
     setEditingTpId(null);
     setTpMateriInput('');
     setTpDescInput('');
+    setApplyToParallelClasses(false);
     setTpFormError(null);
     setFeedbackBanner({
       type: 'success',
       text: existingObj
         ? 'Tujuan Pembelajaran berhasil diperbarui.'
-        : 'Tujuan Pembelajaran baru berhasil ditambahkan.'
+        : `Tujuan Pembelajaran baru berhasil ditambahkan ke ${formatClassLabel(selectedClassroom.name)}${parallelSummary}.`
+    });
+  };
+
+  const handleToggleCopyTarget = (classId: string) => {
+    setCopyTargetClassIds((prev) =>
+      prev.includes(classId) ? prev.filter((id) => id !== classId) : [...prev, classId]
+    );
+  };
+
+  const handleOpenCopyPanel = () => {
+    if (isCopyPanelOpen) {
+      setIsCopyPanelOpen(false);
+      return;
+    }
+    const defaultTargets =
+      parallelSameGradeClassrooms.length > 0
+        ? parallelSameGradeClassrooms.map((c) => c.id)
+        : [];
+    setCopyTargetClassIds(defaultTargets);
+    setIsCopyPanelOpen(true);
+  };
+
+  const handleConfirmCopyToClasses = () => {
+    if (!onSaveObjective || !writeAuth.allowed || !selectedSubjectId) return;
+    if (copyTargetClassIds.length === 0 || subjectYearObjectives.length === 0) return;
+
+    const targetClasses = writableOtherClassrooms.filter((c) =>
+      copyTargetClassIds.includes(c.id)
+    );
+    if (targetClasses.length === 0) return;
+
+    const copyRes = buildCopiedObjectivesForTargetClasses({
+      sourceObjectives: subjectYearObjectives,
+      allObjectives: learningObjectives,
+      targetClassrooms: targetClasses,
+      subjectId: selectedSubjectId,
+      academicYear: selectedYear,
+      semester: selectedSemester,
+      createdByTeacherId:
+        writeAuth.resolvedTeacherId || currentUser.teacherId || currentUser.id || 'admin',
+      updatedBy: currentUser.name
+    });
+
+    if (copyRes.payloads.length === 0) {
+      setFeedbackBanner({
+        type: 'warning',
+        text: 'Semua TP yang dipilih sudah ada di kelas tujuan (tidak ada TP baru yang perlu disalin).'
+      });
+      setIsCopyPanelOpen(false);
+      return;
+    }
+
+    let savedCount = 0;
+    let firstError: string | undefined;
+    for (const targetTp of copyRes.payloads) {
+      const subRes = onSaveObjective(targetTp);
+      if (subRes && typeof subRes === 'object' && 'success' in subRes && !subRes.success) {
+        if (!firstError) firstError = subRes.error;
+      } else {
+        savedCount++;
+      }
+    }
+
+    setIsCopyPanelOpen(false);
+    setCopyTargetClassIds([]);
+
+    if (savedCount === 0) {
+      setFeedbackBanner({
+        type: 'error',
+        text: firstError || 'Gagal menyalin Tujuan Pembelajaran ke kelas tujuan.'
+      });
+      return;
+    }
+
+    const copiedClassNames = targetClasses
+      .filter((c) => (copyRes.copiedCountByClass[c.id] || 0) > 0)
+      .map((c) => formatClassLabel(c.name));
+    const skippedNote =
+      copyRes.skippedCount > 0
+        ? ` (${copyRes.skippedCount} TP dilewati karena sudah ada di kelas tujuan)`
+        : '';
+
+    setFeedbackBanner({
+      type: 'success',
+      text: `Berhasil menyalin ${savedCount} TP ke ${copiedClassNames.join(', ')}${skippedNote}.`
     });
   };
 
@@ -363,6 +527,10 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
   };
 
   const gradeRomawi = (g: string) => (g === '7' ? 'VII' : g === '8' ? 'VIII' : g === '9' ? 'IX' : g);
+  const formatClassLabel = (name?: string) => {
+    if (!name) return `Kelas ${gradeRomawi(selectedGradeLevel)}`;
+    return name.toLowerCase().startsWith('kelas') ? name : `Kelas ${name}`;
+  };
 
   return (
     <div className="space-y-6">
@@ -382,9 +550,9 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
               Menu ini khusus untuk menambahkan, mengubah, dan menghapus Tujuan Pembelajaran (TP)
             </div>
             <p className="text-slate-700 leading-relaxed">
-              TP diisi berdasarkan Mata Pelajaran &amp; Tahun Ajaran <strong>tanpa kode TP</strong> dan{' '}
-              <strong>tanpa input nilai angka 0–100</strong>. Pengisian ketercapaian{' '}
-              <strong>KKTP (0/1)</strong>, <strong>Tampil/Tidak (0/1)</strong>, serta{' '}
+              TP diisi berdasarkan Mata Pelajaran, Kelas / Rombel, &amp; Tahun Ajaran{' '}
+              <strong>tanpa kode TP</strong> dan <strong>tanpa input nilai angka 0–100</strong>. Pengisian
+              ketercapaian <strong>KKTP (0/1)</strong>, <strong>Tampil/Tidak (0/1)</strong>, serta{' '}
               <strong>Deskripsi Capaian Rapor</strong> dilakukan langsung di tabel pada menu{' '}
               <strong>15. Pengolahan Nilai (Tabel)</strong>.
             </p>
@@ -451,17 +619,21 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
         </div>
 
         <div>
-          <label className="block font-bold text-slate-600 mb-1">Tingkat Kelas</label>
+          <label className="block font-bold text-slate-600 mb-1">Kelas / Rombel</label>
           <select
-            value={selectedGradeLevel}
-            onChange={(e) => setSelectedGradeLevel(e.target.value)}
+            value={selectedClassId}
+            onChange={(e) => setSelectedClassId(e.target.value)}
             className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800"
           >
-            {availableGrades.map((g) => (
-              <option key={g} value={g}>
-                Kelas {gradeRomawi(g)}
-              </option>
-            ))}
+            {visibleClassrooms.length === 0 ? (
+              <option value="">Tidak ada kelas</option>
+            ) : (
+              visibleClassrooms.map((cls) => (
+                <option key={cls.id} value={cls.id}>
+                  {formatClassLabel(cls.name)}
+                </option>
+              ))
+            )}
           </select>
         </div>
       </div>
@@ -526,7 +698,7 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
                     : 'Tambah Tujuan Pembelajaran (TP) Baru'}
                 </h2>
                 <p className="text-[11px] text-slate-500">
-                  {selectedSubject?.name || '-'} • Kelas {gradeRomawi(selectedGradeLevel)} •{' '}
+                  {selectedSubject?.name || '-'} • {formatClassLabel(selectedClassroom?.name)} •{' '}
                   {selectedYear} Semester {selectedSemester}
                 </p>
               </div>
@@ -576,6 +748,24 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
               />
             </div>
           </div>
+
+          {!editingTpId && parallelSameGradeClassrooms.length > 0 && (
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={applyToParallelClasses}
+                onChange={(e) => setApplyToParallelClasses(e.target.checked)}
+                className="mt-0.5 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+              />
+              <span className="text-slate-700 leading-relaxed">
+                <strong className="text-indigo-950">
+                  Terapkan juga ke kelas paralel lainnya
+                </strong>{' '}
+                ({parallelSameGradeClassrooms.map((c) => formatClassLabel(c.name)).join(', ')}) agar
+                tidak perlu mengetik ulang TP yang sama.
+              </span>
+            </label>
+          )}
 
           <div className="flex justify-end">
             <button
@@ -628,14 +818,129 @@ export const AsesmenFormatifView: React.FC<AsesmenFormatifViewProps> = ({
           <div className="flex items-center gap-2 text-xs font-extrabold text-slate-800">
             <BookOpen className="w-4 h-4 text-indigo-600" />
             <span>
-              Daftar Tujuan Pembelajaran — {selectedSubject?.name || '-'} (Kelas{' '}
-              {gradeRomawi(selectedGradeLevel)} • {selectedYear} {selectedSemester})
+              Daftar Tujuan Pembelajaran — {selectedSubject?.name || '-'} (
+              {formatClassLabel(selectedClassroom?.name)} • {selectedYear} {selectedSemester})
             </span>
           </div>
-          <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-bold">
-            Total: {subjectYearObjectives.length} TP
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {writeAuth.allowed &&
+              onSaveObjective &&
+              subjectYearObjectives.length > 0 &&
+              writableOtherClassrooms.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleOpenCopyPanel}
+                  className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Salin TP ke Kelas Lain</span>
+                </button>
+              )}
+            <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-bold">
+              Total: {subjectYearObjectives.length} TP
+            </span>
+          </div>
         </div>
+
+        {isCopyPanelOpen && writableOtherClassrooms.length > 0 && (
+          <div className="p-4 sm:px-5 bg-teal-50/70 border-b border-teal-200 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-extrabold text-teal-950">
+                  Salin {subjectYearObjectives.length} TP dari{' '}
+                  {formatClassLabel(selectedClassroom?.name)} ke Kelas Lain
+                </div>
+                <p className="text-[11px] text-teal-900/80 mt-0.5">
+                  Pilih kelas tujuan. TP yang isinya sudah ada di kelas tujuan akan otomatis
+                  dilewati agar tidak ganda.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {parallelSameGradeClassrooms.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCopyTargetClassIds(parallelSameGradeClassrooms.map((c) => c.id))
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-white border border-teal-300 hover:bg-teal-100 text-teal-900 font-bold text-[11px] cursor-pointer"
+                  >
+                    Paralel Kelas {gradeRomawi(selectedGradeLevel)}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCopyTargetClassIds(writableOtherClassrooms.map((c) => c.id))
+                  }
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-bold text-[11px] cursor-pointer"
+                >
+                  Pilih Semua
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCopyTargetClassIds([])}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-600 font-bold text-[11px] cursor-pointer"
+                >
+                  Kosongkan
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2">
+              {writableOtherClassrooms.map((cls) => {
+                const checked = copyTargetClassIds.includes(cls.id);
+                return (
+                  <label
+                    key={cls.id}
+                    className={`flex items-center gap-2 px-3 py-2 rounded-xl border cursor-pointer font-semibold transition ${
+                      checked
+                        ? 'bg-teal-600 text-white border-teal-700 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-teal-400'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => handleToggleCopyTarget(cls.id)}
+                      className="sr-only"
+                    />
+                    <span
+                      className={`w-4 h-4 rounded flex items-center justify-center text-[10px] font-black border ${
+                        checked
+                          ? 'bg-white text-teal-700 border-white'
+                          : 'bg-slate-50 text-transparent border-slate-300'
+                      }`}
+                    >
+                      ✓
+                    </span>
+                    <span className="truncate">{formatClassLabel(cls.name)}</span>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsCopyPanelOpen(false)}
+                className="px-3.5 py-1.5 rounded-xl bg-white border border-slate-300 text-slate-700 font-bold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={copyTargetClassIds.length === 0}
+                onClick={handleConfirmCopyToClasses}
+                className="px-4 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>
+                  Salin ke {copyTargetClassIds.length} Kelas Terpilih
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {subjectYearObjectives.length === 0 ? (
           <div className="p-10 text-center space-y-2 text-xs">

@@ -355,10 +355,11 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
       filterObjectivesForContext(learningObjectives, {
         subjectId: selectedSubject,
         gradeLevel: currentGrade,
+        classId: selectedClass || undefined,
         semester,
         academicYear
       }),
-    [learningObjectives, selectedSubject, currentGrade, semester, academicYear]
+    [learningObjectives, selectedSubject, currentGrade, selectedClass, semester, academicYear]
   );
 
   const relevantChapters = useMemo(

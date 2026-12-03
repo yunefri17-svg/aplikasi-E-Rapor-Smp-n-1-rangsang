@@ -284,10 +284,11 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
     return filterObjectivesForContext(learningObjectives, {
       subjectId: selectedSubjectId,
       gradeLevel: selectedClassroom?.gradeLevel,
+      classId: selectedClassId || undefined,
       semester: selectedSemester,
       academicYear: selectedYear
     });
-  }, [learningObjectives, selectedSubjectId, selectedClassroom?.gradeLevel, selectedSemester, selectedYear]);
+  }, [learningObjectives, selectedSubjectId, selectedClassroom?.gradeLevel, selectedClassId, selectedSemester, selectedYear]);
 
   const columns = useMemo(
     () => buildSpreadsheetColumns({ chapters: contextChapters, plans: contextPlans }),

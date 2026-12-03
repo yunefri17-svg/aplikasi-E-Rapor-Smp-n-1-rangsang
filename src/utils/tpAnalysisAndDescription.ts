@@ -233,6 +233,7 @@ export function analyzeStudentTPAttainment(params: {
   const contextualTPs = filterObjectivesForContext(params.learningObjectives, {
     subjectId: params.subjectId,
     gradeLevel: params.gradeLevel,
+    classId: params.classId,
     semester: params.semester,
     academicYear: params.academicYear
   });

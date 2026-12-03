@@ -1,6 +1,7 @@
 import {
   AssessmentPolicyConfig,
   AssessmentScore,
+  Classroom,
   Curriculum,
   LearningChapter,
   LearningObjective,
@@ -10,7 +11,7 @@ import {
 } from '../types/erapor';
 import { calculatePredicate } from '../services/storage';
 import { normalizeAcademicYearValue, normalizeSemesterValue } from './electiveSubjectHelper';
-import { normalizeAssessmentPolicy } from './tpAnalysisAndDescription';
+import { filterObjectivesForContext, normalizeAssessmentPolicy } from './tpAnalysisAndDescription';
 
 export function sanitizePeriodSegment(val?: string | null): string {
   return String(val || '')
@@ -604,3 +605,97 @@ export function computeStudentReportScore(
   };
 }
 
+function normalizeTpSignature(tp: Pick<LearningObjective, 'materi' | 'description'>): string {
+  const materi = (tp.materi || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const desc = (tp.description || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return `${materi}||${desc}`;
+}
+
+export interface CopyObjectivesResult {
+  payloads: LearningObjective[];
+  copiedCountByClass: Record<string, number>;
+  skippedCount: number;
+}
+
+export function buildCopiedObjectivesForTargetClasses(params: {
+  sourceObjectives: LearningObjective[];
+  allObjectives: LearningObjective[];
+  targetClassrooms: Classroom[];
+  subjectId: string;
+  academicYear: string;
+  semester: 'Ganjil' | 'Genap';
+  createdByTeacherId: string;
+  updatedBy: string;
+}): CopyObjectivesResult {
+  const {
+    sourceObjectives,
+    allObjectives,
+    targetClassrooms,
+    subjectId,
+    academicYear,
+    semester,
+    createdByTeacherId,
+    updatedBy
+  } = params;
+
+  const payloads: LearningObjective[] = [];
+  const copiedCountByClass: Record<string, number> = {};
+  let skippedCount = 0;
+  const nowTs = Date.now();
+  const nowIso = new Date(nowTs).toISOString();
+  let seq = 0;
+
+  targetClassrooms.forEach((targetClass) => {
+    const gradeLevel = (targetClass.gradeLevel as '7' | '8' | '9') || '7';
+    const runningList = [
+      ...filterObjectivesForContext(allObjectives, {
+        subjectId,
+        gradeLevel,
+        classId: targetClass.id,
+        semester,
+        academicYear
+      })
+    ];
+    const seenSignatures = new Set(runningList.map(normalizeTpSignature));
+    let copiedForClass = 0;
+
+    sourceObjectives.forEach((srcTp) => {
+      const sig = normalizeTpSignature(srcTp);
+      if (!srcTp.description?.trim() || seenSignatures.has(sig)) {
+        skippedCount++;
+        return;
+      }
+
+      seq++;
+      const code = suggestNextTpCode(runningList, gradeLevel);
+      const copiedTp: LearningObjective = {
+        id: `tp-${subjectId}-${targetClass.id}-${nowTs}-${seq}-${Math.random().toString(36).slice(2, 6)}`,
+        curriculumId: srcTp.curriculumId || 'cur-merdeka',
+        subjectId,
+        classId: targetClass.id,
+        gradeLevel,
+        code,
+        materi: srcTp.materi?.trim() || undefined,
+        description: srcTp.description.trim(),
+        semester,
+        academicYear,
+        phase: srcTp.phase || 'Fase D',
+        createdByTeacherId: createdByTeacherId || srcTp.createdByTeacherId || 'admin',
+        teacherId: createdByTeacherId || srcTp.teacherId || 'admin',
+        updatedBy,
+        updatedAt: nowIso
+      };
+
+      payloads.push(copiedTp);
+      runningList.push(copiedTp);
+      seenSignatures.add(sig);
+      copiedForClass++;
+    });
+
+    if (copiedForClass > 0) {
+      copiedCountByClass[targetClass.id] = copiedForClass;
+    }
+  });
+
+  return { payloads, copiedCountByClass, skippedCount };
+}

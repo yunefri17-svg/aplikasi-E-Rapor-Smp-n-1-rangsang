@@ -195,10 +195,11 @@ export const PengolahanNilaiAkhirView: React.FC<PengolahanNilaiAkhirViewProps> =
     return filterObjectivesForContext(learningObjectives, {
       subjectId: selectedSubjectId,
       gradeLevel: selectedClassroom?.gradeLevel,
+      classId: selectedClassId || undefined,
       semester,
       academicYear
     });
-  }, [learningObjectives, selectedSubjectId, selectedClassroom?.gradeLevel, semester, academicYear]);
+  }, [learningObjectives, selectedSubjectId, selectedClassroom?.gradeLevel, selectedClassId, semester, academicYear]);
 
   const currentConfig = useMemo(() => {
     return (

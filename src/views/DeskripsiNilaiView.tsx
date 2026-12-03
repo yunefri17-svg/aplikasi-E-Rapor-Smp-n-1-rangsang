@@ -319,10 +319,11 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
       filterObjectivesForContext(learningObjectives, {
         subjectId: selectedSubject,
         gradeLevel: currentClass?.gradeLevel,
+        classId: selectedClass || undefined,
         semester,
         academicYear
       }),
-    [learningObjectives, selectedSubject, currentClass?.gradeLevel, semester, academicYear]
+    [learningObjectives, selectedSubject, currentClass?.gradeLevel, selectedClass, semester, academicYear]
   );
 
   // Per-student formative/summative attainment analysis (supporting evidence & suggestions only)
