@@ -699,3 +699,95 @@ export function buildCopiedObjectivesForTargetClasses(params: {
 
   return { payloads, copiedCountByClass, skippedCount };
 }
+
+function normalizeChapterTitleSignature(ch: Pick<LearningChapter, 'title'>): string {
+  return (ch.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export interface CopyChaptersResult {
+  payloads: LearningChapter[];
+  copiedCountByClass: Record<string, number>;
+  skippedCount: number;
+}
+
+export function buildCopiedChaptersForTargetClasses(params: {
+  sourceChapters: LearningChapter[];
+  allChapters: LearningChapter[];
+  targetClassrooms: Classroom[];
+  subjectId: string;
+  academicYear: string;
+  semester: 'Ganjil' | 'Genap';
+  teacherId: string;
+}): CopyChaptersResult {
+  const {
+    sourceChapters,
+    allChapters,
+    targetClassrooms,
+    subjectId,
+    academicYear,
+    semester,
+    teacherId
+  } = params;
+
+  const payloads: LearningChapter[] = [];
+  const copiedCountByClass: Record<string, number> = {};
+  let skippedCount = 0;
+  const nowIso = new Date().toISOString();
+
+  targetClassrooms.forEach((targetClass) => {
+    const runningList = [
+      ...filterChaptersForContext(allChapters, {
+        subjectId,
+        classId: targetClass.id,
+        academicYear,
+        semester
+      })
+    ];
+    const seenTitles = new Set(runningList.map(normalizeChapterTitleSignature));
+    let copiedForClass = 0;
+
+    sourceChapters.forEach((srcCh) => {
+      const sig = normalizeChapterTitleSignature(srcCh);
+      if (!srcCh.title?.trim() || seenTitles.has(sig)) {
+        skippedCount++;
+        return;
+      }
+
+      const { orderIndex, code } = getNextChapterOrderAndCode(runningList);
+      const copiedChapter: LearningChapter = {
+        id: buildLearningChapterId(
+          subjectId,
+          targetClass.id,
+          academicYear,
+          semester,
+          orderIndex
+        ),
+        code,
+        orderIndex,
+        title: srcCh.title.trim(),
+        description: srcCh.description || '',
+        subjectId,
+        classId: targetClass.id,
+        gradeLevel: targetClass.gradeLevel,
+        teacherId: teacherId || srcCh.teacherId || 'admin',
+        academicYear,
+        semester,
+        linkedTpIds: srcCh.linkedTpIds,
+        isLocked: false,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+
+      payloads.push(copiedChapter);
+      runningList.push(copiedChapter);
+      seenTitles.add(sig);
+      copiedForClass++;
+    });
+
+    if (copiedForClass > 0) {
+      copiedCountByClass[targetClass.id] = copiedForClass;
+    }
+  });
+
+  return { payloads, copiedCountByClass, skippedCount };
+}

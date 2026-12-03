@@ -27,13 +27,15 @@ import {
   Scale,
   Plus,
   ArrowRight,
-  Info
+  Info,
+  Copy
 } from 'lucide-react';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortSubjects } from '../utils/subjectSort';
 import { getAvailableAcademicYears } from '../utils/academicYear';
 import { getVisibleSubjectsForUser } from '../utils/teacherAssignmentHelper';
 import {
+  buildCopiedChaptersForTargetClasses,
   buildLearningChapterId,
   filterChaptersForContext,
   getNextChapterOrderAndCode,
@@ -187,6 +189,7 @@ export const AsesmenSumatifView: React.FC<AsesmenSumatifViewProps> = ({
     () => classrooms.find((c) => c.id === selectedClassId),
     [classrooms, selectedClassId]
   );
+  const selectedGradeLevel = String(selectedClassroom?.gradeLevel || '7');
   const selectedSubject = useMemo(
     () => subjects.find((s) => s.id === selectedSubjectId),
     [subjects, selectedSubjectId]
@@ -233,8 +236,48 @@ export const AsesmenSumatifView: React.FC<AsesmenSumatifViewProps> = ({
     });
   }, [learningChapters, selectedSubjectId, selectedClassroom, selectedYear, selectedSemester]);
 
+  const writableOtherClassrooms = useMemo(() => {
+    if (!selectedSubjectId || !selectedClassId) return [];
+    return visibleClassrooms.filter((cls) => {
+      if (cls.id === selectedClassId) return false;
+      return authorizeSubjectAssessmentWrite({
+        user: currentUser,
+        subjectId: selectedSubjectId,
+        classId: cls.id,
+        academicYear: selectedYear,
+        semester: selectedSemester,
+        teachers,
+        teachingAssignments,
+        assessmentPolicy,
+        authContext
+      }).allowed;
+    });
+  }, [
+    visibleClassrooms,
+    selectedClassId,
+    selectedSubjectId,
+    currentUser,
+    selectedYear,
+    selectedSemester,
+    teachers,
+    teachingAssignments,
+    assessmentPolicy,
+    authContext
+  ]);
+
+  const parallelSameGradeClassrooms = useMemo(
+    () =>
+      writableOtherClassrooms.filter(
+        (cls) => String(cls.gradeLevel) === String(selectedGradeLevel)
+      ),
+    [writableOtherClassrooms, selectedGradeLevel]
+  );
+
   const [editingChapterId, setEditingChapterId] = useState<string | null>(null);
   const [chapterTitleInput, setChapterTitleInput] = useState('');
+  const [applyToParallelClasses, setApplyToParallelClasses] = useState(false);
+  const [isCopyPanelOpen, setIsCopyPanelOpen] = useState(false);
+  const [copyTargetClassIds, setCopyTargetClassIds] = useState<string[]>([]);
   const [chapterFormError, setChapterFormError] = useState<string | null>(null);
   const [pendingDeleteChapter, setPendingDeleteChapter] = useState<{
     chapter: LearningChapter;
@@ -244,6 +287,21 @@ export const AsesmenSumatifView: React.FC<AsesmenSumatifViewProps> = ({
     type: 'success' | 'error' | 'warning';
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    setEditingChapterId(null);
+    setChapterTitleInput('');
+    setChapterFormError(null);
+    setPendingDeleteChapter(null);
+    setIsCopyPanelOpen(false);
+    setCopyTargetClassIds([]);
+  }, [selectedClassId, selectedSubjectId, selectedYear, selectedSemester]);
+
+  const gradeRomawi = (g: string) => (g === '7' ? 'VII' : g === '8' ? 'VIII' : g === '9' ? 'IX' : g);
+  const formatClassLabel = (name?: string) => {
+    if (!name) return '-';
+    return name.toLowerCase().startsWith('kelas') ? name : `Kelas ${name}`;
+  };
 
   const handleStartEditChapter = (ch: LearningChapter) => {
     setEditingChapterId(ch.id);
@@ -315,14 +373,126 @@ export const AsesmenSumatifView: React.FC<AsesmenSumatifViewProps> = ({
       return;
     }
 
+    let parallelSummary = '';
+    if (!existingCh && applyToParallelClasses && parallelSameGradeClassrooms.length > 0) {
+      const copyRes = buildCopiedChaptersForTargetClasses({
+        sourceChapters: [payload],
+        allChapters: learningChapters,
+        targetClassrooms: parallelSameGradeClassrooms,
+        subjectId: selectedSubjectId,
+        academicYear: selectedYear,
+        semester: selectedSemester,
+        teacherId: resolvedTeacherId
+      });
+
+      const savedTargetNames: string[] = [];
+      for (const targetCh of copyRes.payloads) {
+        const subRes = onSaveLearningChapter(targetCh);
+        if (!subRes || typeof subRes !== 'object' || !('success' in subRes) || subRes.success) {
+          const targetCls = parallelSameGradeClassrooms.find((c) => c.id === targetCh.classId);
+          if (targetCls) savedTargetNames.push(formatClassLabel(targetCls.name));
+        }
+      }
+      if (savedTargetNames.length > 0) {
+        parallelSummary = ` dan otomatis disalin ke ${savedTargetNames.join(', ')}`;
+      }
+    }
+
     setEditingChapterId(null);
     setChapterTitleInput('');
+    setApplyToParallelClasses(false);
     setChapterFormError(null);
     setFeedbackBanner({
       type: 'success',
       text: existingCh
         ? `Judul BAB "${titleClean}" berhasil diperbarui.`
-        : `BAB baru "${titleClean}" berhasil ditambahkan.`
+        : `BAB baru "${titleClean}" berhasil ditambahkan ke ${formatClassLabel(selectedClassroom.name)}${parallelSummary}.`
+    });
+  };
+
+  const handleToggleCopyTarget = (classId: string) => {
+    setCopyTargetClassIds((prev) =>
+      prev.includes(classId) ? prev.filter((id) => id !== classId) : [...prev, classId]
+    );
+  };
+
+  const handleOpenCopyPanel = () => {
+    if (isCopyPanelOpen) {
+      setIsCopyPanelOpen(false);
+      return;
+    }
+    const defaultTargets =
+      parallelSameGradeClassrooms.length > 0
+        ? parallelSameGradeClassrooms.map((c) => c.id)
+        : [];
+    setCopyTargetClassIds(defaultTargets);
+    setIsCopyPanelOpen(true);
+  };
+
+  const handleConfirmCopyToClasses = () => {
+    if (!writeAuth.allowed || !selectedSubjectId) return;
+    if (copyTargetClassIds.length === 0 || contextChapters.length === 0) return;
+
+    const targetClasses = writableOtherClassrooms.filter((c) =>
+      copyTargetClassIds.includes(c.id)
+    );
+    if (targetClasses.length === 0) return;
+
+    const resolvedTeacherId =
+      writeAuth.resolvedTeacherId || currentUser.teacherId || currentUser.id || 'admin';
+
+    const copyRes = buildCopiedChaptersForTargetClasses({
+      sourceChapters: contextChapters,
+      allChapters: learningChapters,
+      targetClassrooms: targetClasses,
+      subjectId: selectedSubjectId,
+      academicYear: selectedYear,
+      semester: selectedSemester,
+      teacherId: resolvedTeacherId
+    });
+
+    if (copyRes.payloads.length === 0) {
+      setFeedbackBanner({
+        type: 'warning',
+        text: 'Semua judul BAB yang dipilih sudah ada di kelas tujuan (tidak ada BAB baru yang perlu disalin).'
+      });
+      setIsCopyPanelOpen(false);
+      return;
+    }
+
+    let savedCount = 0;
+    let firstError: string | undefined;
+    for (const targetCh of copyRes.payloads) {
+      const subRes = onSaveLearningChapter(targetCh);
+      if (subRes && typeof subRes === 'object' && 'success' in subRes && !subRes.success) {
+        if (!firstError) firstError = subRes.error;
+      } else {
+        savedCount++;
+      }
+    }
+
+    setIsCopyPanelOpen(false);
+    setCopyTargetClassIds([]);
+
+    if (savedCount === 0) {
+      setFeedbackBanner({
+        type: 'error',
+        text: firstError || 'Gagal menyalin judul BAB ke kelas tujuan.'
+      });
+      return;
+    }
+
+    const copiedClassNames = targetClasses
+      .filter((c) => (copyRes.copiedCountByClass[c.id] || 0) > 0)
+      .map((c) => formatClassLabel(c.name));
+    const skippedNote =
+      copyRes.skippedCount > 0
+        ? ` (${copyRes.skippedCount} BAB dilewati karena judulnya sudah ada di kelas tujuan)`
+        : '';
+
+    setFeedbackBanner({
+      type: 'success',
+      text: `Berhasil menyalin ${savedCount} BAB ke ${copiedClassNames.join(', ')}${skippedNote}.`
     });
   };
 
@@ -475,7 +645,7 @@ export const AsesmenSumatifView: React.FC<AsesmenSumatifViewProps> = ({
             ) : (
               visibleClassrooms.map((cls) => (
                 <option key={cls.id} value={cls.id}>
-                  Kelas {cls.name}
+                  {formatClassLabel(cls.name)}
                 </option>
               ))
             )}
@@ -541,7 +711,7 @@ export const AsesmenSumatifView: React.FC<AsesmenSumatifViewProps> = ({
                   {editingChapterId ? 'Ubah Judul BAB Sumatif' : 'Tambah Judul BAB Sumatif Baru'}
                 </h2>
                 <p className="text-[11px] text-slate-500">
-                  {selectedSubject?.name || '-'} • Kelas {selectedClassroom?.name || '-'} (
+                  {selectedSubject?.name || '-'} • {formatClassLabel(selectedClassroom?.name)} (
                   {selectedYear} / {selectedSemester})
                 </p>
               </div>
@@ -585,6 +755,24 @@ export const AsesmenSumatifView: React.FC<AsesmenSumatifViewProps> = ({
               </button>
             </div>
           </div>
+
+          {!editingChapterId && parallelSameGradeClassrooms.length > 0 && (
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={applyToParallelClasses}
+                onChange={(e) => setApplyToParallelClasses(e.target.checked)}
+                className="mt-0.5 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+              />
+              <span className="text-slate-700 leading-relaxed">
+                <strong className="text-indigo-950">
+                  Terapkan juga ke kelas paralel lainnya
+                </strong>{' '}
+                ({parallelSameGradeClassrooms.map((c) => formatClassLabel(c.name)).join(', ')}) agar
+                tidak perlu mengetik ulang judul BAB yang sama.
+              </span>
+            </label>
+          )}
         </form>
       )}
 
@@ -627,14 +815,126 @@ export const AsesmenSumatifView: React.FC<AsesmenSumatifViewProps> = ({
           <div className="flex items-center gap-2 text-xs font-extrabold text-slate-800">
             <Layers className="w-4 h-4 text-indigo-600" />
             <span>
-              Daftar BAB Sumatif — {selectedSubject?.name || '-'} • Kelas{' '}
-              {selectedClassroom?.name || '-'} ({selectedYear} / {selectedSemester})
+              Daftar BAB Sumatif — {selectedSubject?.name || '-'} •{' '}
+              {formatClassLabel(selectedClassroom?.name)} ({selectedYear} / {selectedSemester})
             </span>
           </div>
-          <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-bold">
-            Total: {contextChapters.length} BAB
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {writeAuth.allowed &&
+              contextChapters.length > 0 &&
+              writableOtherClassrooms.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleOpenCopyPanel}
+                  className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Salin BAB ke Kelas Lain</span>
+                </button>
+              )}
+            <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-bold">
+              Total: {contextChapters.length} BAB
+            </span>
+          </div>
         </div>
+
+        {isCopyPanelOpen && writableOtherClassrooms.length > 0 && (
+          <div className="p-4 sm:px-5 bg-teal-50/70 border-b border-teal-200 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-extrabold text-teal-950">
+                  Salin {contextChapters.length} BAB dari{' '}
+                  {formatClassLabel(selectedClassroom?.name)} ke Kelas Lain
+                </div>
+                <p className="text-[11px] text-teal-900/80 mt-0.5">
+                  Pilih kelas tujuan. Judul BAB yang sama sudah ada di kelas tujuan akan otomatis
+                  dilewati agar tidak ganda.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {parallelSameGradeClassrooms.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCopyTargetClassIds(parallelSameGradeClassrooms.map((c) => c.id))
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-white border border-teal-300 hover:bg-teal-100 text-teal-900 font-bold text-[11px] cursor-pointer"
+                  >
+                    Paralel Kelas {gradeRomawi(selectedGradeLevel)}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCopyTargetClassIds(writableOtherClassrooms.map((c) => c.id))
+                  }
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-bold text-[11px] cursor-pointer"
+                >
+                  Pilih Semua
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCopyTargetClassIds([])}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-600 font-bold text-[11px] cursor-pointer"
+                >
+                  Kosongkan
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2">
+              {writableOtherClassrooms.map((cls) => {
+                const checked = copyTargetClassIds.includes(cls.id);
+                return (
+                  <label
+                    key={cls.id}
+                    className={`flex items-center gap-2 px-3 py-2 rounded-xl border cursor-pointer font-semibold transition ${
+                      checked
+                        ? 'bg-teal-600 text-white border-teal-700 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-teal-400'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => handleToggleCopyTarget(cls.id)}
+                      className="sr-only"
+                    />
+                    <span
+                      className={`w-4 h-4 rounded flex items-center justify-center text-[10px] font-black border ${
+                        checked
+                          ? 'bg-white text-teal-700 border-white'
+                          : 'bg-slate-50 text-transparent border-slate-300'
+                      }`}
+                    >
+                      ✓
+                    </span>
+                    <span className="truncate">{formatClassLabel(cls.name)}</span>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsCopyPanelOpen(false)}
+                className="px-3.5 py-1.5 rounded-xl bg-white border border-slate-300 text-slate-700 font-bold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={copyTargetClassIds.length === 0}
+                onClick={handleConfirmCopyToClasses}
+                className="px-4 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Salin ke {copyTargetClassIds.length} Kelas Terpilih</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {contextChapters.length === 0 ? (
           <div className="p-10 text-center space-y-2 text-xs">
