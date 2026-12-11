@@ -9,7 +9,7 @@ import {
   Teacher,
   User
 } from '../types/erapor';
-import { Files, Download, Printer, UserCheck, Loader2 } from 'lucide-react';
+import { Files, Download, Printer, UserCheck, Loader2, RefreshCw, AlertTriangle } from 'lucide-react';
 import { exportLegerToExcel } from '../services/excelService';
 import { generateLegerPDF } from '../services/pdfService';
 import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
@@ -33,6 +33,14 @@ interface LegerNilaiViewProps {
   academicYear: string;
   semester: 'Ganjil' | 'Genap';
   currentUser: User;
+  cloudSyncState?: {
+    status: 'connected' | 'syncing' | 'synced' | 'offline' | 'error' | 'quota_exceeded';
+    lastSyncTime: string | null;
+    message: string;
+    isOnline: boolean;
+    quotaExceeded?: boolean;
+  };
+  onRefreshFromCloud?: () => Promise<void> | void;
 }
 
 export const LegerNilaiView: React.FC<LegerNilaiViewProps> = ({
@@ -45,7 +53,9 @@ export const LegerNilaiView: React.FC<LegerNilaiViewProps> = ({
   teachingAssignments = [],
   academicYear,
   semester,
-  currentUser
+  currentUser,
+  cloudSyncState,
+  onRefreshFromCloud
 }) => {
   const isWaliKelas = currentUser.role === 'walikelas';
   const authorizedClass = classrooms.find((c) => c.id === currentUser.classId);
@@ -54,6 +64,17 @@ export const LegerNilaiView: React.FC<LegerNilaiViewProps> = ({
     isWaliKelas && currentUser.classId ? currentUser.classId : classrooms[0]?.id || 'cls-vii-1'
   );
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
+
+  const handleRefreshCloudScores = async () => {
+    if (!onRefreshFromCloud || isRefreshingCloud) return;
+    setIsRefreshingCloud(true);
+    try {
+      await onRefreshFromCloud();
+    } finally {
+      setIsRefreshingCloud(false);
+    }
+  };
 
   // Security check: if Wali Kelas attempts to access another class
   const isUnauthorized = isWaliKelas && currentUser.classId && selectedClass !== currentUser.classId;
@@ -236,6 +257,45 @@ export const LegerNilaiView: React.FC<LegerNilaiViewProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Recovery banner when Leger scores are empty for active class/period */}
+      {scoreMap.size === 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-amber-900">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-bold text-amber-950">
+                Belum ada nilai yang tampil untuk {classroom?.name || 'kelas ini'} (TP {academicYear} Semester {semester})
+              </div>
+              <div className="text-amber-800">
+                {scores.length > 0
+                  ? `Terdapat ${scores.length} catatan nilai di kelas/periode lain, namun belum ada nilai untuk rombel & semester ini.`
+                  : cloudSyncState?.status === 'quota_exceeded'
+                  ? 'Mode Penyimpanan Lokal aktif karena kuota simpan harian tercapai (~15.00 WIB). Anda tetap dapat memuat ulang nilai dari Cloud.'
+                  : 'Jika nilai sebelumnya sudah tersimpan di Cloud atau perangkat lain, muat ulang data nilai dari Cloud.'}
+              </div>
+            </div>
+          </div>
+
+          {onRefreshFromCloud && (
+            <button
+              type="button"
+              onClick={handleRefreshCloudScores}
+              disabled={isRefreshingCloud || cloudSyncState?.status === 'syncing'}
+              className="shrink-0 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:bg-amber-300 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${
+                  isRefreshingCloud || cloudSyncState?.status === 'syncing' ? 'animate-spin' : ''
+                }`}
+              />
+              {isRefreshingCloud || cloudSyncState?.status === 'syncing'
+                ? 'Memuat Nilai Cloud...'
+                : 'Ambil / Sinkronkan Nilai dari Cloud'}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Leger Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">

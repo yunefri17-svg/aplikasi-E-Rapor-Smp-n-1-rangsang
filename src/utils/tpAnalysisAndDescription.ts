@@ -855,4 +855,3 @@ export function composeFormatifDescriptionsFromFlags(params: {
     shownCount
   };
 }
-

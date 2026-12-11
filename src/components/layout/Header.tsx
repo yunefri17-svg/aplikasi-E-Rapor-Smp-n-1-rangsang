@@ -203,6 +203,8 @@ export const Header: React.FC<HeaderProps> = ({
               onClick={
                 cloudSyncState.status === 'quota_exceeded'
                   ? () => setShowQuotaModal(true)
+                  : cloudSyncState.status === 'offline' || cloudSyncState.status === 'error'
+                  ? handleReconnect
                   : onTriggerSync
               }
               className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition shadow-2xs ${
@@ -212,11 +214,13 @@ export const Header: React.FC<HeaderProps> = ({
                   ? 'bg-amber-50 text-amber-800 border-amber-300 animate-pulse'
                   : cloudSyncState.status === 'synced' || cloudSyncState.status === 'connected'
                   ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
-                  : 'bg-rose-50 text-rose-800 border-rose-300'
+                  : 'bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100'
               }`}
               title={
                 cloudSyncState.status === 'quota_exceeded'
                   ? 'Batas kuota harian Cloud Firebase tercapai. Seluruh data & nilai tersimpan 100% aman di browser Anda. Klik untuk informasi lengkap.'
+                  : cloudSyncState.status === 'offline' || cloudSyncState.status === 'error'
+                  ? `${cloudSyncState.message}. Klik untuk mencoba menghubungkan kembali.`
                   : `Status Cloud Firebase: ${cloudSyncState.message}. Klik untuk sinkronisasi manual sekarang.`
               }
             >
@@ -238,13 +242,18 @@ export const Header: React.FC<HeaderProps> = ({
                   ? 'Sinkron...'
                   : cloudSyncState.status === 'synced'
                   ? 'Cloud Firebase Aktif'
-                  : 'Cloud Terhubung'}
+                  : cloudSyncState.status === 'connected'
+                  ? 'Cloud Terhubung'
+                  : cloudSyncState.status === 'offline'
+                  ? 'Koneksi Terputus'
+                  : 'Gangguan Cloud'}
               </span>
-              {cloudSyncState.status !== 'quota_exceeded' && cloudSyncState.lastSyncTime && (
-                <span className="text-[10px] text-emerald-700/80 font-mono hidden xl:inline">
-                  {cloudSyncState.lastSyncTime}
-                </span>
-              )}
+              {(cloudSyncState.status === 'synced' || cloudSyncState.status === 'connected') &&
+                cloudSyncState.lastSyncTime && (
+                  <span className="text-[10px] text-emerald-700/80 font-mono hidden xl:inline">
+                    {cloudSyncState.lastSyncTime}
+                  </span>
+                )}
             </button>
           )}
 
@@ -500,7 +509,7 @@ export const Header: React.FC<HeaderProps> = ({
               <div className="space-y-2">
                 <div className="font-bold text-slate-800">Mengapa status ini muncul?</div>
                 <p>
-                  Proyek Firebase Anda menggunakan paket gratis (<strong>Spark Plan</strong>) dengan batas <strong>20.000 unit tulis/hari</strong>. Kuota harian ini telah tercapai untuk hari ini dan akan otomatis direset oleh Google Cloud besok hari (tengah malam waktu Pasifik). Informasi kuota lengkap dapat dipelajari pada kolom Spark plan di bagian Enterprise edition pada{' '}
+                  Proyek Firebase Anda menggunakan paket gratis (<strong>Spark Plan</strong>) dengan batas <strong>20.000 unit tulis/hari</strong>. Kuota tulis harian ini telah tercapai dan akan otomatis direset oleh Google Cloud setiap <strong>tengah malam waktu Pasifik (sekitar pukul 15.00 WIB)</strong>. Anda tetap dapat memuat ulang nilai yang sudah tersimpan di Cloud menggunakan tombol di bawah. Informasi kuota lengkap dapat dipelajari di{' '}
                   <a
                     href="https://firebase.google.com/pricing#cloud-firestore"
                     target="_blank"
@@ -529,7 +538,7 @@ export const Header: React.FC<HeaderProps> = ({
                     className="flex-1 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition shadow-xs"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    Sambungkan Kembali
+                    Muat Ulang Nilai &amp; Sambungkan Cloud
                   </button>
                   <button
                     type="button"

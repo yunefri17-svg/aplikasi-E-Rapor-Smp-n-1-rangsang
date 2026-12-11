@@ -950,16 +950,48 @@ export const AsesmenSumatifView: React.FC<AsesmenSumatifViewProps> = ({
           </div>
         ) : (
           <div className="divide-y divide-slate-200">
-            {contextChapters.map((ch, idx) => (
+            {contextChapters.map((ch, idx) => {
+              const phSourceLabels = Array.from(
+                new Set([
+                  ...(summativeAssessments || [])
+                    .filter((sa) => sa.chapterId === ch.id && sa.source === 'penilaian_harian')
+                    .flatMap((sa) => sa.sourcePhLabels || []),
+                  ...(scores || [])
+                    .map((sc) => sc.dailyAssessmentSources?.[ch.id])
+                    .filter(Boolean)
+                    .flatMap((src) => src!.sourcePhLabels || [])
+                ])
+              );
+              const isFromPenilaianHarian =
+                phSourceLabels.length > 0 ||
+                (summativeAssessments || []).some(
+                  (sa) => sa.chapterId === ch.id && sa.source === 'penilaian_harian'
+                ) ||
+                (scores || []).some((sc) => Boolean(sc.dailyAssessmentSources?.[ch.id]));
+
+              return (
               <div
                 key={ch.id}
                 className="p-4 sm:px-5 hover:bg-slate-50/70 transition flex items-center justify-between gap-3 text-xs"
               >
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <span className="px-3 py-1 rounded-lg bg-indigo-100 text-indigo-900 font-extrabold text-[11px] shrink-0">
                     BAB {idx + 1}
                   </span>
                   <div className="font-bold text-slate-900 text-sm">{ch.title}</div>
+                  {isFromPenilaianHarian && (
+                    <span
+                      title={
+                        phSourceLabels.length > 0
+                          ? `Nilai BAB ini disinkronkan dari Penilaian Harian: ${phSourceLabels.join(', ')}`
+                          : 'Disinkronkan dari menu Penilaian Harian'
+                      }
+                      className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 text-[10px] font-bold"
+                    >
+                      Dari Penilaian Harian
+                      {phSourceLabels.length > 0 ? ` (${phSourceLabels.join(', ')})` : ''}
+                    </span>
+                  )}
                 </div>
 
                 {writeAuth.allowed && (
@@ -983,7 +1015,8 @@ export const AsesmenSumatifView: React.FC<AsesmenSumatifViewProps> = ({
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

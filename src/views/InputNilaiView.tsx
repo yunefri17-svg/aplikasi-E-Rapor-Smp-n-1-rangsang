@@ -1283,9 +1283,26 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
       const sc = updatedLocal[std.id];
       if (!sc) return;
 
+      const existing = scores.find(
+        (ex) =>
+          ex.id === sc.id ||
+          (ex.studentId === std.id &&
+            ex.subjectId === selectedSubject &&
+            normalizeAcademicYearValue(ex.academicYear) === targetNormYear &&
+            normalizeSemesterValue(ex.semester) === targetNormSem)
+      );
+
       const hasCheckedTP =
         (sc.selectedOptimalTpIds?.length || 0) > 0 ||
         (sc.selectedImprovementTpIds?.length || 0) > 0;
+      const isDirty = Boolean(dirtyScoreStudentIds[std.id] || checklistDirtyIds[std.id]);
+      const needsChecklistComposition =
+        hasCheckedTP &&
+        (!existing?.finalDescription ||
+          existing?.descriptionStatus === 'Belum dibuat' ||
+          existing?.descriptionStatus === 'Draft otomatis');
+      const needsInitialSave = !existing || existing.status !== 'SELESAI';
+
       const hasScoreInput =
         sc.manualFinalScore !== undefined ||
         Object.keys(sc.formatifScores || {}).length > 0 ||
@@ -1294,10 +1311,14 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
         Object.keys(sc.sumatifMateriScores || {}).length > 0 ||
         sc.hasSasScore === true ||
         sc.sumatifAkhirSemester > 0 ||
-        Boolean(dirtyScoreStudentIds[std.id]) ||
-        scores.some((ex) => ex.id === sc.id);
+        isDirty ||
+        Boolean(existing);
 
       if (!hasScoreInput && !hasCheckedTP) return;
+
+      if (existing && !isDirty && !needsChecklistComposition && !needsInitialSave) {
+        return;
+      }
 
       // Clean up SummativeAssessment source records for any TP / BAB cell that was cleared
       const studentSummatives = summativeAssessments.filter(

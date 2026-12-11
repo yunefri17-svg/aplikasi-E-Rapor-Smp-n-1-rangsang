@@ -5,7 +5,7 @@ import { AppDatabase, PurgeScoresOptions } from '../services/storage';
 import {
   testFirestoreConnection,
   syncAllToFirestore,
-  fetchFromFirestore
+  fetchFromFirestoreDetailed
 } from '../services/firebaseSync';
 import { uploadSchoolAsset } from '../services/firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -199,15 +199,22 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
   const handleFetchFromFirestore = async () => {
     if (!onApplyRemoteData) return;
     setIsSyncing(true);
-    setSyncProgress('Menarik data terbaru dari Cloud Firestore...');
-    const remoteData = await fetchFromFirestore();
+    setSyncProgress('Menarik data & nilai terbaru dari Cloud Firestore...');
+    const res = await fetchFromFirestoreDetailed(true);
     setIsSyncing(false);
 
-    if (remoteData) {
-      onApplyRemoteData(remoteData);
-      alert('Berhasil memperbarui data aplikasi dari Cloud Firestore!');
+    if (res.status === 'success' && res.data) {
+      onApplyRemoteData(res.data);
+      const scoreCount = res.data.scores?.length ?? 0;
+      alert(
+        res.fromCache
+          ? `Berhasil memulihkan ${scoreCount} catatan nilai dari cache Cloud lokal!`
+          : `Berhasil memperbarui data aplikasi & ${scoreCount} catatan nilai dari Cloud Firestore!`
+      );
+    } else if (res.status === 'empty') {
+      alert('Database Cloud Firestore belum memiliki data nilai yang tersimpan.');
     } else {
-      alert('Gagal mengambil data dari Cloud Firestore. Pastikan koneksi internet stabil.');
+      alert(res.message || 'Gagal mengambil data dari Cloud Firestore. Pastikan koneksi internet stabil.');
     }
   };
 
@@ -348,9 +355,25 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
                 <h2 className="text-base font-bold text-white tracking-wide">
                   Firebase Cloud Storage & Firestore
                 </h2>
-                <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                  Terhubung & Aktif
+                <span
+                  className={`px-2 py-0.5 text-[10px] font-bold rounded-full border flex items-center gap-1 ${
+                    !connectionResult.tested || connectionResult.success
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                      : 'bg-amber-500/20 text-amber-200 border-amber-500/30'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      !connectionResult.tested || connectionResult.success
+                        ? 'bg-emerald-400 animate-pulse'
+                        : 'bg-amber-400'
+                    }`}
+                  ></span>
+                  {!connectionResult.tested
+                    ? 'Memeriksa...'
+                    : connectionResult.success
+                    ? 'Terhubung & Aktif'
+                    : 'Penyimpanan Lokal Aktif'}
                 </span>
               </div>
               <p className="text-xs text-indigo-200/80 mt-0.5 font-medium">

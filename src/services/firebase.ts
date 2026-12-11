@@ -1,5 +1,11 @@
 import { initializeApp, getApps, getApp, setLogLevel } from 'firebase/app';
-import { getFirestore, Firestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  Firestore
+} from 'firebase/firestore';
 import { getAuth, Auth } from 'firebase/auth';
 import { getStorage, FirebaseStorage, ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -64,10 +70,28 @@ export function handleFirestoreError(
 // Initialize Firebase App singleton
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
-// Initialize Firestore with custom databaseId if provided
-export const db: Firestore = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(firebaseApp);
+// Initialize Firestore with IndexedDB persistent cache + custom databaseId
+function initFirestoreInstance(): Firestore {
+  const dbId = firebaseConfig.firestoreDatabaseId;
+  try {
+    if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+      return dbId
+        ? initializeFirestore(
+            firebaseApp,
+            { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) },
+            dbId
+          )
+        : initializeFirestore(firebaseApp, {
+            localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+          });
+    }
+  } catch {
+    // Fallback when already initialized (e.g. HMR) or IndexedDB unavailable
+  }
+  return dbId ? getFirestore(firebaseApp, dbId) : getFirestore(firebaseApp);
+}
+
+export const db: Firestore = initFirestoreInstance();
 
 export const auth: Auth = getAuth(firebaseApp);
 export const storage: FirebaseStorage = getStorage(firebaseApp);

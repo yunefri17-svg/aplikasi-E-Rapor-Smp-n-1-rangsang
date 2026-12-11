@@ -703,7 +703,7 @@ export function buildGuardedSpreadsheetSavePayloads(params: {
     const nextDescriptionStatus = edit.formatifDirty
       ? highDesc || lowDesc
         ? 'Sudah disimpan'
-        : existing?.descriptionStatus || 'Belum dibuat'
+        : 'Belum dibuat'
       : existing?.descriptionStatus || (highDesc || lowDesc ? 'Sudah disimpan' : 'Belum dibuat');
 
     const effectiveFinalScore = hasValidNumericFinal ? row.finalScore! : 0;
@@ -773,8 +773,7 @@ export function buildGuardedSpreadsheetSavePayloads(params: {
       predicate: effectivePredicate,
       highestCompetenceDesc: highDesc,
       lowestCompetenceDesc: lowDesc,
-      selectedOptimalTpIds: existing?.selectedOptimalTpIds,
-      selectedImprovementTpIds: existing?.selectedImprovementTpIds,
+      generatedDescription: edit.formatifDirty ? combinedDesc : existing?.generatedDescription,
       finalDescription: combinedDesc,
       descriptionStatus: nextDescriptionStatus,
       status:

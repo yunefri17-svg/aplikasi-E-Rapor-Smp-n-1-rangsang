@@ -31,7 +31,8 @@ import {
   KokurikulerActivity,
   KokurikulerScore,
   KokurikulerDescription,
-  AssessmentPolicyConfig
+  AssessmentPolicyConfig,
+  DailyAssessmentRecord
 } from '../types/erapor';
 import {
   initialSchoolProfile,
@@ -70,6 +71,7 @@ import { ensureElectiveCodingSubject } from '../utils/electiveSubjectHelper';
 
 const STORAGE_KEY = 'erapor_smpn1rangsang_db_v3';
 const SCORES_CLEARED_FLAG_KEY = 'erapor_scores_cleared_v1';
+const SCORES_EMERGENCY_BACKUP_KEY = 'erapor_scores_emergency_v1';
 
 export const isScoresClearedLocally = (): boolean => {
   try {
@@ -126,6 +128,7 @@ export interface AppDatabase {
   kokurikulerActivities: KokurikulerActivity[];
   kokurikulerScores: KokurikulerScore[];
   kokurikulerDescriptions: KokurikulerDescription[];
+  dailyAssessments?: DailyAssessmentRecord[];
   assessmentPolicy?: AssessmentPolicyConfig;
 }
 
@@ -275,7 +278,14 @@ export const loadDatabase = (): AppDatabase => {
         }
       }
 
-      const locallyCleared = isScoresClearedLocally();
+      let emergencyScores: any = null;
+      if (!isScoresClearedLocally()) {
+        try {
+          const rawBackup = localStorage.getItem(SCORES_EMERGENCY_BACKUP_KEY);
+          if (rawBackup) emergencyScores = JSON.parse(rawBackup);
+        } catch {}
+      }
+
       const initialDb: AppDatabase = {
         schoolProfile: syncProfileAcademicYear(initialSchoolProfile),
         curricula: initialCurricula,
@@ -284,20 +294,30 @@ export const loadDatabase = (): AppDatabase => {
         classrooms: initialClassrooms,
         students: initialStudents,
         learningObjectives: filterDeletedObjectives(initialLearningObjectives),
-        scores: [],
-        attendance: [],
+        scores: Array.isArray(emergencyScores?.scores) ? emergencyScores.scores : [],
+        attendance: Array.isArray(emergencyScores?.attendance) ? emergencyScores.attendance : [],
         extracurriculars: initialExtracurriculars,
-        studentExtracurriculars: [],
-        homeroomNotes: [],
+        studentExtracurriculars: Array.isArray(emergencyScores?.studentExtracurriculars)
+          ? emergencyScores.studentExtracurriculars
+          : [],
+        homeroomNotes: Array.isArray(emergencyScores?.homeroomNotes) ? emergencyScores.homeroomNotes : [],
         users: initialUsers,
         auditLogs: initialAuditLogs,
         notifications: [],
         descriptionBank: defaultDescriptionBank,
         teachingAssignments: initialTeachingAssignments,
-        learningChapters: [],
-        summativePlans: [],
-        formativeAssessments: [],
-        summativeAssessments: [],
+        learningChapters: Array.isArray(emergencyScores?.learningChapters)
+          ? filterDeletedChapters(emergencyScores.learningChapters)
+          : [],
+        summativePlans: Array.isArray(emergencyScores?.summativePlans)
+          ? filterDeletedSummativePlans(emergencyScores.summativePlans)
+          : [],
+        formativeAssessments: Array.isArray(emergencyScores?.formativeAssessments)
+          ? emergencyScores.formativeAssessments
+          : [],
+        summativeAssessments: Array.isArray(emergencyScores?.summativeAssessments)
+          ? emergencyScores.summativeAssessments
+          : [],
         kktpConfigs: initialKKTPConfigs,
         finalScoreConfigs: [],
         academicYears: initialAcademicYears,
@@ -310,27 +330,30 @@ export const loadDatabase = (): AppDatabase => {
         kokurikulerActivities: [],
         kokurikulerScores: [],
         kokurikulerDescriptions: [],
-        assessmentPolicy: locallyCleared
-          ? {
-              ...DEFAULT_ASSESSMENT_POLICY,
-              scoresClearedAt: new Date().toISOString()
-            }
-          : DEFAULT_ASSESSMENT_POLICY
+        dailyAssessments: Array.isArray(emergencyScores?.dailyAssessments)
+          ? emergencyScores.dailyAssessments
+          : [],
+        assessmentPolicy: DEFAULT_ASSESSMENT_POLICY
       };
       saveDatabase(initialDb);
       return initialDb;
     }
 
-    // Automatic pre-migration backup snapshot before extending database with Kokurikuler module
+    // Clean up obsolete duplicate snapshots so the ~5 MB localStorage quota isn't exhausted
     try {
-      if (!localStorage.getItem('erapor_backup_pre_kokurikuler_v1')) {
-        localStorage.setItem('erapor_backup_pre_kokurikuler_v1', raw);
-      }
+      localStorage.removeItem('erapor_backup_pre_kokurikuler_v1');
+      localStorage.removeItem('erapor_smpn1rangsang_db_v2');
     } catch {}
 
     const parsed = JSON.parse(raw);
-    const scoresCleared = isScoresClearedLocally() || Boolean(parsed?.assessmentPolicy?.scoresClearedAt);
-    if (scoresCleared) {
+    const hasParsedScoreData =
+      (Array.isArray(parsed.scores) && parsed.scores.length > 0) ||
+      (Array.isArray(parsed.formativeAssessments) && parsed.formativeAssessments.length > 0) ||
+      (Array.isArray(parsed.summativeAssessments) && parsed.summativeAssessments.length > 0) ||
+      (Array.isArray(parsed.dailyAssessments) && parsed.dailyAssessments.length > 0);
+    if (hasParsedScoreData) {
+      setScoresClearedLocally(false);
+    } else if (isScoresClearedLocally() || Boolean(parsed?.assessmentPolicy?.scoresClearedAt)) {
       setScoresClearedLocally(true);
     }
 
@@ -355,12 +378,38 @@ export const loadDatabase = (): AppDatabase => {
       };
     });
 
-    const scores: AssessmentScore[] = Array.isArray(parsed.scores) ? parsed.scores : [];
-    const attendance: Attendance[] = Array.isArray(parsed.attendance) ? parsed.attendance : [];
-    const homeroomNotes: HomeroomNote[] = Array.isArray(parsed.homeroomNotes) ? parsed.homeroomNotes : [];
-    const studentExtracurriculars: StudentExtracurricular[] = Array.isArray(parsed.studentExtracurriculars)
+    let scores: AssessmentScore[] = Array.isArray(parsed.scores) ? parsed.scores : [];
+    let attendance: Attendance[] = Array.isArray(parsed.attendance) ? parsed.attendance : [];
+    let homeroomNotes: HomeroomNote[] = Array.isArray(parsed.homeroomNotes) ? parsed.homeroomNotes : [];
+    let studentExtracurriculars: StudentExtracurricular[] = Array.isArray(parsed.studentExtracurriculars)
       ? parsed.studentExtracurriculars
       : [];
+
+    // Recover from emergency score backup if main cache lost scores without explicit purge
+    let emergencyFallback: any = null;
+    if (scores.length === 0 && !isScoresClearedLocally()) {
+      try {
+        const rawBackup = localStorage.getItem(SCORES_EMERGENCY_BACKUP_KEY);
+        if (rawBackup) {
+          emergencyFallback = JSON.parse(rawBackup);
+          if (Array.isArray(emergencyFallback?.scores) && emergencyFallback.scores.length > 0) {
+            scores = emergencyFallback.scores;
+          }
+          if (attendance.length === 0 && Array.isArray(emergencyFallback?.attendance)) {
+            attendance = emergencyFallback.attendance;
+          }
+          if (homeroomNotes.length === 0 && Array.isArray(emergencyFallback?.homeroomNotes)) {
+            homeroomNotes = emergencyFallback.homeroomNotes;
+          }
+          if (
+            studentExtracurriculars.length === 0 &&
+            Array.isArray(emergencyFallback?.studentExtracurriculars)
+          ) {
+            studentExtracurriculars = emergencyFallback.studentExtracurriculars;
+          }
+        }
+      } catch {}
+    }
 
     let loadedTeachers: Teacher[] = parsed.teachers || initialTeachers;
 
@@ -390,13 +439,31 @@ export const loadDatabase = (): AppDatabase => {
         descriptionBank: mergeDescriptionBankWithDefaults(parsed.descriptionBank),
         teachingAssignments: loadedTeachingAssignments,
         learningChapters: filterDeletedChapters(
-          Array.isArray(parsed.learningChapters) ? parsed.learningChapters : []
+          Array.isArray(parsed.learningChapters) && parsed.learningChapters.length > 0
+            ? parsed.learningChapters
+            : Array.isArray(emergencyFallback?.learningChapters)
+            ? emergencyFallback.learningChapters
+            : []
         ),
         summativePlans: filterDeletedSummativePlans(
-          Array.isArray(parsed.summativePlans) ? parsed.summativePlans : []
+          Array.isArray(parsed.summativePlans) && parsed.summativePlans.length > 0
+            ? parsed.summativePlans
+            : Array.isArray(emergencyFallback?.summativePlans)
+            ? emergencyFallback.summativePlans
+            : []
         ),
-        formativeAssessments: Array.isArray(parsed.formativeAssessments) ? parsed.formativeAssessments : [],
-        summativeAssessments: Array.isArray(parsed.summativeAssessments) ? parsed.summativeAssessments : [],
+        formativeAssessments:
+          Array.isArray(parsed.formativeAssessments) && parsed.formativeAssessments.length > 0
+            ? parsed.formativeAssessments
+            : Array.isArray(emergencyFallback?.formativeAssessments)
+            ? emergencyFallback.formativeAssessments
+            : [],
+        summativeAssessments:
+          Array.isArray(parsed.summativeAssessments) && parsed.summativeAssessments.length > 0
+            ? parsed.summativeAssessments
+            : Array.isArray(emergencyFallback?.summativeAssessments)
+            ? emergencyFallback.summativeAssessments
+            : [],
         kktpConfigs: Array.isArray(parsed.kktpConfigs) ? parsed.kktpConfigs : initialKKTPConfigs,
         finalScoreConfigs: Array.isArray(parsed.finalScoreConfigs) ? parsed.finalScoreConfigs : [],
         academicYears: parsed.academicYears?.length ? parsed.academicYears : initialAcademicYears,
@@ -413,6 +480,12 @@ export const loadDatabase = (): AppDatabase => {
         kokurikulerActivities: Array.isArray(parsed.kokurikulerActivities) ? parsed.kokurikulerActivities : [],
         kokurikulerScores: Array.isArray(parsed.kokurikulerScores) ? parsed.kokurikulerScores : [],
         kokurikulerDescriptions: Array.isArray(parsed.kokurikulerDescriptions) ? parsed.kokurikulerDescriptions : [],
+        dailyAssessments:
+          Array.isArray(parsed.dailyAssessments) && parsed.dailyAssessments.length > 0
+            ? parsed.dailyAssessments
+            : Array.isArray(emergencyFallback?.dailyAssessments)
+            ? emergencyFallback.dailyAssessments
+            : [],
         assessmentPolicy: normalizeAssessmentPolicy(parsed.assessmentPolicy)
       })
     );
@@ -455,16 +528,124 @@ export const loadDatabase = (): AppDatabase => {
       kokurikulerActivities: [],
       kokurikulerScores: [],
       kokurikulerDescriptions: [],
+      dailyAssessments: [],
       assessmentPolicy: DEFAULT_ASSESSMENT_POLICY
     };
   }
 };
 
+const stripHugeDataUri = (val?: string): string | undefined => {
+  if (!val || typeof val !== 'string') return val;
+  if (val.startsWith('data:image/') && val.length > 4096) return undefined;
+  return val;
+};
+
+const buildCompactStoragePayload = (db: AppDatabase, stripImages: boolean): AppDatabase => {
+  const compactScores = (Array.isArray(db.scores) ? db.scores : []).map((sc) => {
+    const {
+      achievedObjectives: _a,
+      objectivesForImprovement: _o,
+      tpAnalysis: _t,
+      ...rest
+    } = sc;
+    return rest;
+  });
+
+  const compactStudents = stripImages
+    ? (Array.isArray(db.students) ? db.students : []).map((s) => ({
+        ...s,
+        photoUrl: stripHugeDataUri(s.photoUrl)
+      }))
+    : db.students;
+
+  const compactSchoolProfile = stripImages
+    ? {
+        ...db.schoolProfile,
+        schoolLogo: stripHugeDataUri(db.schoolProfile?.schoolLogo),
+        tutwuriLogo: stripHugeDataUri(db.schoolProfile?.tutwuriLogo)
+      }
+    : db.schoolProfile;
+
+  return {
+    ...db,
+    schoolProfile: compactSchoolProfile,
+    students: compactStudents,
+    scores: compactScores,
+    auditLogs: Array.isArray(db.auditLogs) ? db.auditLogs.slice(0, 30) : [],
+    notifications: Array.isArray(db.notifications) ? db.notifications.slice(0, 30) : [],
+    descriptionBank: [],
+    kokurikulerDimensions: [],
+    kokurikulerThemes: []
+  };
+};
+
+const saveEmergencyScoresBackup = (db: AppDatabase): void => {
+  try {
+    const hasScoreData =
+      (db.scores?.length || 0) > 0 ||
+      (db.formativeAssessments?.length || 0) > 0 ||
+      (db.summativeAssessments?.length || 0) > 0 ||
+      (db.dailyAssessments?.length || 0) > 0;
+    if (!hasScoreData) return;
+
+    setScoresClearedLocally(false);
+    const compactScores = (Array.isArray(db.scores) ? db.scores : []).map((sc) => {
+      const {
+        achievedObjectives: _a,
+        objectivesForImprovement: _o,
+        tpAnalysis: _t,
+        ...rest
+      } = sc;
+      return rest;
+    });
+    localStorage.setItem(
+      SCORES_EMERGENCY_BACKUP_KEY,
+      JSON.stringify({
+        scores: compactScores,
+        formativeAssessments: db.formativeAssessments || [],
+        summativeAssessments: db.summativeAssessments || [],
+        learningChapters: db.learningChapters || [],
+        summativePlans: db.summativePlans || [],
+        dailyAssessments: db.dailyAssessments || [],
+        attendance: db.attendance || [],
+        homeroomNotes: db.homeroomNotes || [],
+        studentExtracurriculars: db.studentExtracurriculars || [],
+        savedAt: new Date().toISOString()
+      })
+    );
+  } catch {
+    // Ignore if even the score-only emergency cache cannot fit
+  }
+};
+
 export const saveDatabase = (db: AppDatabase): void => {
+  saveEmergencyScoresBackup(db);
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-  } catch (e) {
-    console.error('Storage quota exceeded or error saving to localStorage', e);
+    return;
+  } catch {
+    // Stage 1: Evict obsolete legacy backups and retry full payload
+    try {
+      localStorage.removeItem('erapor_backup_pre_kokurikuler_v1');
+      localStorage.removeItem('erapor_smpn1rangsang_db_v2');
+      localStorage.removeItem('erapor_smpn1rangsang_db_v1');
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      return;
+    } catch {
+      // Stage 2: Retry with compacted cache (preserving all scores, students, and assessments)
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactStoragePayload(db, false)));
+        return;
+      } catch {
+        // Stage 3: Retry omitting large embedded base64 photos/logos from localStorage cache only
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactStoragePayload(db, true)));
+          return;
+        } catch (finalErr) {
+          console.warn('localStorage main cache skipped (storage limit reached); emergency scores backup & Cloud state remain active.', finalErr);
+        }
+      }
+    }
   }
 };
 
@@ -740,6 +921,9 @@ export const purgeAllScoresAndAssessments = (
 
   const nowIso = new Date().toISOString();
   setScoresClearedLocally(true);
+  try {
+    localStorage.removeItem(SCORES_EMERGENCY_BACKUP_KEY);
+  } catch {}
 
   const updatedPolicy = normalizeAssessmentPolicy({
     ...(db.assessmentPolicy || DEFAULT_ASSESSMENT_POLICY),
@@ -757,6 +941,7 @@ export const purgeAllScoresAndAssessments = (
           formativeAssessments: [],
           summativeAssessments: [],
           finalScoreConfigs: [],
+          dailyAssessments: [],
           notifications: []
         }
       : {}),
@@ -802,6 +987,7 @@ export const partialPurgeMasterData = (db: AppDatabase): AppDatabase => {
   updatedDb.summativePlans = [];
   updatedDb.kktpConfigs = [];
   updatedDb.finalScoreConfigs = [];
+  updatedDb.dailyAssessments = [];
   
   // 2. Clear teachers
   updatedDb.teachers = [];

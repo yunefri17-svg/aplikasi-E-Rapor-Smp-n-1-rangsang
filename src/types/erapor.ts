@@ -335,6 +335,17 @@ export interface AssessmentScore {
   descriptionStatus?: AssessmentDescriptionStatus;
   completenessWarning?: string;
   notes?: string;
+  dailyAssessmentSources?: Record<
+    string,
+    {
+      syncedAt: string;
+      syncedBy?: string;
+      sourcePhIds: string[];
+      sourcePhLabels: string[];
+      averagedScore: number;
+      phValues?: Record<string, number>;
+    }
+  >;
   status?: 'BELUM' | 'DALAM PROSES' | 'PROSES' | 'SELESAI' | 'REVISI' | 'TERKUNCI';
   revisionNote?: string;
   updatedAt: string;
@@ -457,6 +468,9 @@ export interface SummativeAssessment {
   date: string;
   technique: SummativeTechnique;
   score: number;
+  source?: 'penilaian_harian' | 'manual' | 'asesmen_sumatif';
+  sourcePhColumnIds?: string[];
+  sourcePhLabels?: string[];
   academicYear: string;
   semester: 'Ganjil' | 'Genap';
   updatedAt: string;
@@ -704,5 +718,76 @@ export interface KokurikulerDescription {
   createdAt: string;
   updatedAt: string;
 }
+
+// ============================================================================
+// MODUL PENILAIAN HARIAN (Daily Assessments -> Mapped to Sumatif BAB)
+// ============================================================================
+
+export interface DailyAssessmentColumn {
+  id: string;
+  code: string; // e.g., "PH 1", "PH 2"
+  name: string; // e.g., "Ulangan Harian 1", "Kuis 1", "Tugas 1"
+  orderIndex: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DailyChapterMapping {
+  chapterId: string;
+  chapterCode: string;
+  chapterTitle: string;
+  phColumnIds: string[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface DailySyncedChapterMeta {
+  chapterId: string;
+  chapterCode?: string;
+  chapterTitle?: string;
+  lastSyncedAt: string;
+  lastSyncedBy?: string;
+  sourcePhColumnIds: string[];
+  sourcePhLabels: string[];
+  syncedScoresByStudent: Record<string, number>;
+  phBreakdownByStudent?: Record<string, Record<string, number>>;
+}
+
+export interface DailySyncHistoryEntry {
+  id: string;
+  timestamp: string;
+  action: 'sync' | 'update' | 'unsync';
+  chapterId: string;
+  chapterCode: string;
+  chapterTitle?: string;
+  affectedCount: number;
+  skippedLockedCount: number;
+  skippedManualOverrideCount: number;
+  sourcePhNames: string[];
+  actorId?: string;
+  actorName: string;
+  note?: string;
+}
+
+export interface DailyAssessmentRecord {
+  id: string; // Deterministic context ID: ph_ctx_<year>_<semester>_<subject>_<class>
+  docType?: 'penilaian_harian';
+  academicYear: string;
+  semester: 'Ganjil' | 'Genap';
+  subjectId: string;
+  classId: string;
+  teacherId?: string;
+  teacherName?: string;
+  columns: DailyAssessmentColumn[];
+  // Map of studentId -> { [phColumnId]: number (0-100) }. Blank cells omitted; explicit 0 IS preserved.
+  scoresByStudent: Record<string, Record<string, number>>;
+  mappingsByChapter: Record<string, DailyChapterMapping>;
+  syncedChapters: Record<string, DailySyncedChapterMeta>;
+  syncHistory: DailySyncHistoryEntry[];
+  updatedAt: string;
+  updatedBy?: string;
+  updatedById?: string;
+}
+
 
 

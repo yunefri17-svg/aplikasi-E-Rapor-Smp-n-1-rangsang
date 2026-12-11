@@ -1,0 +1,352 @@
+export function isQuotaExceededError(err: any): boolean {
+  if (!err) return false;
+  const msg = (err?.message || String(err || '')).toLowerCase();
+  const code = (err?.code || '').toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily write units') ||
+    msg.includes('free daily read units') ||
+    msg.includes('free daily delete') ||
+    msg.includes('free tier database')
+  );
+}
+
+export type QuotaOperationKind = 'read' | 'write';
+
+export function detectQuotaOperationKind(
+  err: any,
+  fallbackKind: QuotaOperationKind = 'write'
+): QuotaOperationKind {
+  const msg = (err?.message || String(err || '')).toLowerCase();
+  if (msg.includes('free daily read units')) return 'read';
+  if (msg.includes('free daily write units') || msg.includes('free daily delete')) return 'write';
+  return fallbackKind;
+}
+
+/**
+ * Returns the current date string (YYYY-MM-DD) in Google Cloud Pacific Time
+ * (America/Los_Angeles), which is when Firebase Spark daily quotas reset (~15:00 WIB).
+ */
+export function getPacificQuotaDateKey(date: Date = new Date()): string {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    });
+    const parts = formatter.formatToParts(date);
+    const year = parts.find((p) => p.type === 'year')?.value;
+    const month = parts.find((p) => p.type === 'month')?.value;
+    const day = parts.find((p) => p.type === 'day')?.value;
+    if (year && month && day) {
+      return `${year}-${month}-${day}`;
+    }
+  } catch {
+    // Fallback below
+  }
+  // Approximate PST (UTC-8) fallback if Intl timezone is unavailable
+  const pstMs = date.getTime() - 8 * 60 * 60 * 1000;
+  return new Date(pstMs).toISOString().slice(0, 10);
+}
+
+export function isQuotaFlagActiveForToday(
+  savedFlag: string | null | undefined,
+  savedDate: string | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (savedFlag !== 'true' || !savedDate) return false;
+  return savedDate === getPacificQuotaDateKey(now);
+}
+
+export type CloudErrorClassification =
+  | { kind: 'quota_exceeded'; message: string }
+  | { kind: 'offline_browser'; message: string }
+  | { kind: 'offline_server'; message: string }
+  | { kind: 'unauthorized_domain'; message: string }
+  | { kind: 'error'; message: string };
+
+export function classifyCloudConnectionError(
+  error: any,
+  isBrowserOnline: boolean,
+  isQuotaAlreadyExhausted: boolean
+): CloudErrorClassification {
+  if (isQuotaExceededError(error) || isQuotaAlreadyExhausted) {
+    return {
+      kind: 'quota_exceeded',
+      message:
+        'Batas kuota harian Cloud Firebase tercapai (reset otomatis sekitar pukul 15.00 WIB). Seluruh nilai tetap tersimpan aman di browser.'
+    };
+  }
+
+  const code = String(error?.code || '').toLowerCase();
+  const rawMsg = String(error?.message || error || '');
+  const msg = rawMsg.toLowerCase();
+
+  if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+    return {
+      kind: 'unauthorized_domain',
+      message: rawMsg || 'Domain belum diizinkan di Firebase Authentication > Authorized Domains.'
+    };
+  }
+
+  if (
+    msg.includes('the client is offline') ||
+    code === 'unavailable' ||
+    msg.includes('unavailable') ||
+    msg.includes('batas waktu koneksi') ||
+    msg.includes('network-request-failed') ||
+    msg.includes('failed to fetch')
+  ) {
+    if (!isBrowserOnline) {
+      return {
+        kind: 'offline_browser',
+        message: 'Koneksi internet perangkat terputus (Offline). Nilai tetap tersimpan aman di browser.'
+      };
+    }
+    return {
+      kind: 'offline_server',
+      message:
+        'Internet Anda aktif, namun server Cloud Firestore tidak merespons saat ini. Nilai tetap tersimpan aman di browser.'
+    };
+  }
+
+  return {
+    kind: 'error',
+    message: rawMsg || 'Terjadi gangguan saat menghubungi server Cloud Firestore.'
+  };
+}
+
+export interface MergePreservingOptions<T> {
+  keyFn?: (item: T) => string;
+  isDeleted?: (id: string) => boolean;
+  removedIds?: string[];
+  scoresClearedAt?: string;
+  sanitizeId?: (id: string) => string;
+}
+
+const defaultSanitizeId = (id: string): string =>
+  String(id).replace(/[\/\s#\[\]*?]/g, '_');
+
+function parseTimeMs(iso?: string): number {
+  if (!iso) return NaN;
+  const raw = String(iso).trim();
+  if (!raw) return NaN;
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(raw)
+    ? raw.replace(' ', 'T')
+    : raw;
+  const ms = Date.parse(normalized);
+  return Number.isNaN(ms) ? NaN : ms;
+}
+
+/**
+ * Merges remote Firestore records with local records WITHOUT deleting or overwriting
+ * unsynced or newer local scores/assessments, while still honoring tombstones,
+ * live `onSnapshot` removals (`removedIds`), and explicit newer admin `scoresClearedAt`.
+ */
+export function mergePreservingLocalRecords<T extends Record<string, any>>(
+  localList: T[],
+  remoteList: T[] | undefined,
+  options: MergePreservingOptions<T> = {}
+): T[] {
+  const {
+    keyFn,
+    isDeleted,
+    removedIds = [],
+    scoresClearedAt,
+    sanitizeId = defaultSanitizeId
+  } = options;
+
+  if (remoteList === undefined) {
+    return (localList || []).filter((item) => {
+      if (!item) return false;
+      if (item.id && isDeleted?.(String(item.id))) return false;
+      return true;
+    });
+  }
+
+  const removedSet = new Set<string>();
+  removedIds.forEach((rid) => {
+    if (!rid) return;
+    removedSet.add(String(rid));
+    removedSet.add(sanitizeId(String(rid)));
+  });
+
+  const getKey = (item: T): string => {
+    if (keyFn) return keyFn(item);
+    return item?.id ? String(item.id) : '';
+  };
+
+  const mergedMap = new Map<string, T>();
+  (remoteList || []).forEach((item) => {
+    if (!item) return;
+    if (item.id && isDeleted?.(String(item.id))) return;
+    const k = getKey(item);
+    if (!k) return;
+    mergedMap.set(k, item);
+  });
+
+  const clearedMs = parseTimeMs(scoresClearedAt);
+
+  (localList || []).forEach((localItem) => {
+    if (!localItem) return;
+    const localId = localItem.id ? String(localItem.id) : '';
+    if (localId) {
+      if (isDeleted?.(localId)) return;
+      if (removedSet.has(localId) || removedSet.has(sanitizeId(localId))) return;
+    }
+
+    const localMs = parseTimeMs(localItem.updatedAt);
+    // Only discard a local record under scoresClearedAt when it has a valid finite timestamp
+    // strictly older than or equal to clearedMs; never delete records missing updatedAt.
+    if (!Number.isNaN(clearedMs) && !Number.isNaN(localMs) && localMs <= clearedMs) {
+      return;
+    }
+
+    const k = getKey(localItem);
+    if (!k) return;
+
+    const remoteItem = mergedMap.get(k);
+    if (!remoteItem) {
+      mergedMap.set(k, localItem);
+      return;
+    }
+
+    const remoteMs = parseTimeMs(remoteItem.updatedAt);
+    if (!Number.isNaN(localMs) && (Number.isNaN(remoteMs) || localMs > remoteMs)) {
+      mergedMap.set(k, localItem);
+    }
+  });
+
+  return Array.from(mergedMap.values());
+}
+
+/**
+ * Returns local records that are missing on remote or strictly newer locally,
+ * so reconnect can push ONLY the delta instead of rewriting the whole database.
+ */
+export function getUnsyncedLocalRecords<T extends Record<string, any>>(
+  localList: T[],
+  remoteList: T[] | undefined,
+  options: MergePreservingOptions<T> = {}
+): T[] {
+  const { keyFn, isDeleted, scoresClearedAt } = options;
+  const getKey = (item: T): string => {
+    if (keyFn) return keyFn(item);
+    return item?.id ? String(item.id) : '';
+  };
+
+  const remoteMap = new Map<string, T>();
+  (remoteList || []).forEach((item) => {
+    if (!item) return;
+    const k = getKey(item);
+    if (k) remoteMap.set(k, item);
+  });
+
+  const clearedMs = parseTimeMs(scoresClearedAt);
+  const unsynced: T[] = [];
+
+  (localList || []).forEach((localItem) => {
+    if (!localItem) return;
+    if (localItem.id && isDeleted?.(String(localItem.id))) return;
+
+    const localMs = parseTimeMs(localItem.updatedAt);
+    if (!Number.isNaN(clearedMs) && !Number.isNaN(localMs) && localMs <= clearedMs) {
+      return;
+    }
+
+    const k = getKey(localItem);
+    if (!k) return;
+
+    const remoteItem = remoteMap.get(k);
+    if (!remoteItem) {
+      unsynced.push(localItem);
+      return;
+    }
+
+    const remoteMs = parseTimeMs(remoteItem.updatedAt);
+    if (!Number.isNaN(localMs) && (Number.isNaN(remoteMs) || localMs > remoteMs)) {
+      unsynced.push(localItem);
+    }
+  });
+
+  return unsynced;
+}
+
+const DEFAULT_IGNORED_DIFF_KEYS = new Set([
+  'updatedAt',
+  'updatedBy',
+  'updatedById',
+  'createdAt'
+]);
+
+function canonicalizeForDiff(
+  value: any,
+  isRoot: boolean = false,
+  ignoredKeys: Set<string> = DEFAULT_IGNORED_DIFF_KEYS
+): any {
+  if (value === null || value === undefined) return undefined;
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeForDiff(item, false, ignoredKeys));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, any> = {};
+    Object.keys(value)
+      .sort()
+      .forEach((k) => {
+        if (isRoot && ignoredKeys.has(k)) return;
+        const normalized = canonicalizeForDiff(value[k], false, ignoredKeys);
+        if (normalized !== undefined) {
+          out[k] = normalized;
+        }
+      });
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Compares two records by meaningful payload (ignoring volatile audit timestamps)
+ * so unchanged student records are skipped during Firestore reads/writes.
+ */
+export function hasRecordContentChanged<T extends Record<string, any>>(
+  existing: T | undefined | null,
+  incoming: T,
+  ignoredKeys: string[] = ['updatedAt', 'updatedBy', 'updatedById', 'createdAt']
+): boolean {
+  if (!existing) return true;
+  const ignoreSet = new Set(ignoredKeys);
+  const canonExisting = canonicalizeForDiff(existing, true, ignoreSet);
+  const canonIncoming = canonicalizeForDiff(incoming, true, ignoreSet);
+  return JSON.stringify(canonExisting) !== JSON.stringify(canonIncoming);
+}
+
+/**
+ * Filters a batch of incoming records down to ONLY items that are new or genuinely modified
+ * compared to the current state map.
+ */
+export function filterChangedRecords<T extends Record<string, any>>(
+  incomingList: T[],
+  existingList: T[] | undefined,
+  keyFn: (item: T) => string = (item) => String(item?.id || ''),
+  ignoredKeys: string[] = ['updatedAt', 'updatedBy', 'updatedById', 'createdAt']
+): T[] {
+  const existingMap = new Map<string, T>();
+  (existingList || []).forEach((item) => {
+    if (!item) return;
+    const k = keyFn(item);
+    if (k) existingMap.set(k, item);
+  });
+
+  return (incomingList || []).filter((incoming) => {
+    if (!incoming) return false;
+    const k = keyFn(incoming);
+    if (!k) return true;
+    const existing = existingMap.get(k);
+    return hasRecordContentChanged(existing, incoming, ignoredKeys);
+  });
+}
+

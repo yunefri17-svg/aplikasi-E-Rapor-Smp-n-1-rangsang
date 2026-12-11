@@ -545,7 +545,7 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
     setChecklistDirtyIds((prev) => ({ ...prev, [studentId]: true }));
   };
 
-  // Optional teacher-triggered helper: prefill checklists from Formative/Summative analysis
+  // Optional teacher-triggered helper: prefill checklists from Formative/Summative analysis (never auto-runs on save)
   const handleFillSuggestedChecklistForStudent = (studentId: string) => {
     if (isReadOnly) return;
     const cur = localScores[studentId];
@@ -553,6 +553,7 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
     if (!cur || !analysis) return;
 
     const suggested = getSuggestedChecklistFromAnalysis(analysis);
+
     if (suggested.optimalTpIds.length === 0 && suggested.improvementTpIds.length === 0) {
       setSaveToast('Siswa ini belum memiliki data formatif/sumatif pada TP. Centang TP secara manual.');
       setTimeout(() => setSaveToast(null), 3500);
@@ -600,7 +601,7 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
     setChecklistDirtyIds(nextDirty);
     setSaveToast(
       count > 0
-        ? `Saran checklist TP dari Formatif/Sumatif diisi untuk ${count} siswa. Silakan periksa tiap siswa lalu klik "Simpan Data Nilai".`
+        ? `Saran checklist TP dari bukti Formatif/Sumatif diisi untuk ${count} siswa. Silakan periksa tiap siswa lalu klik "Simpan Data Nilai".`
         : 'Tidak ada siswa kosong yang memiliki bukti Formatif/Sumatif.'
     );
     setTimeout(() => setSaveToast(null), 4000);
@@ -614,6 +615,13 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
     const analysis = analysisByStudent[std.id];
     const optIds = Array.isArray(cur.selectedOptimalTpIds) ? cur.selectedOptimalTpIds : [];
     const impIds = Array.isArray(cur.selectedImprovementTpIds) ? cur.selectedImprovementTpIds : [];
+
+    const achievedSummaries = analysis
+      ? analysis.tpSummaries.filter((t) => optIds.includes(t.tpId))
+      : [];
+    const improvementSummaries = analysis
+      ? analysis.tpSummaries.filter((t) => impIds.includes(t.tpId))
+      : [];
 
     const selectedOptimalTPs = relevantTPs.filter((tp) => optIds.includes(tp.id));
     const selectedImprovementTPs = relevantTPs.filter((tp) => impIds.includes(tp.id));
@@ -631,13 +639,6 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
       descriptionBank: editableBank,
       policy: assessmentPolicy
     });
-
-    const achievedSummaries = analysis
-      ? analysis.tpSummaries.filter((t) => optIds.includes(t.tpId))
-      : [];
-    const improvementSummaries = analysis
-      ? analysis.tpSummaries.filter((t) => impIds.includes(t.tpId))
-      : [];
 
     if (!composed.canGenerate) {
       return {
@@ -773,16 +774,21 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
       const cur = nextLocal[std.id];
       if (!cur) return;
 
+      const existing = scores.find((s) => s.id === cur.id);
       const hasChecked =
         (cur.selectedOptimalTpIds?.length || 0) > 0 ||
         (cur.selectedImprovementTpIds?.length || 0) > 0;
+      const isDirty = Boolean(checklistDirtyIds[std.id]);
+      const isDraft = cur.descriptionStatus === 'Draft otomatis';
+      const needsInitialDesc = hasChecked && (!existing || existing.descriptionStatus === 'Belum dibuat');
       const hasScoreOrRecord =
         hasEnteredNumericScore(cur) ||
-        scores.some((s) => s.id === cur.id) ||
+        Boolean(existing) ||
         Object.keys(cur.formatifKktpScores || {}).length > 0 ||
         Boolean((cur.finalDescription || cur.highestCompetenceDesc || '').trim());
 
       if (!hasScoreOrRecord && !hasChecked) return;
+      if (existing && !isDirty && !isDraft && !needsInitialDesc) return;
 
       const isManualProtected = Boolean(
         cur.descriptionStatus && MANUAL_PROTECTED_STATUSES.includes(cur.descriptionStatus)

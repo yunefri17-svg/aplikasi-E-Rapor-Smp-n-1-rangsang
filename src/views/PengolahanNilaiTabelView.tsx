@@ -121,7 +121,6 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
   learningChapters,
   summativePlans,
   summativeAssessments,
-  formativeAssessments = [],
   scores,
   academicYears = [],
   academicYear,
@@ -256,7 +255,8 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
     selectedSubject,
     selectedYear,
     selectedSemester,
-    teachingAssignments
+    teachingAssignments,
+    scores
   ]);
 
   const contextChapters = useMemo(() => {
@@ -391,7 +391,6 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
     columns,
     existingScoreByStudentId,
     summativeAssessments,
-    formativeAssessments,
     targetNormYear,
     targetNormSem
   ]);
@@ -443,8 +442,8 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
 
   const openFormatifModal = (studentId: string) => {
     const cur = editsByStudentId[studentId] || createEmptyEditState();
-    const initKktp: Record<string, string> = {};
-    const initShow: Record<string, string> = {};
+    const initKktp: Record<string, string> = { ...(cur.kktpValues || {}) };
+    const initShow: Record<string, string> = { ...(cur.showValues || {}) };
     relevantTPs.forEach((tp) => {
       initKktp[tp.id] = cur.kktpValues?.[tp.id] ?? '';
       initShow[tp.id] = cur.showValues?.[tp.id] ?? '';
@@ -477,32 +476,6 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
   const handleSaveFormatifModal = () => {
     if (!editingFormatifStudentId) return;
     const stdId = editingFormatifStudentId;
-
-    let finalHighDesc = formatifDraftHighDesc;
-    let finalLowDesc = formatifDraftLowDesc;
-    const hasAnyKktpFlag = Object.values(formatifDraftKktp).some((v) => v === '0' || v === '1');
-    if (
-      hasAnyKktpFlag &&
-      !finalHighDesc.trim() &&
-      !finalLowDesc.trim() &&
-      relevantTPs.length > 0
-    ) {
-      const kktpMap: Record<string, number> = {};
-      const showMap: Record<string, number> = {};
-      relevantTPs.forEach((tp) => {
-        kktpMap[tp.id] = formatifDraftKktp[tp.id] === '0' ? 0 : 1;
-        showMap[tp.id] = formatifDraftShow[tp.id] === '0' ? 0 : 1;
-      });
-      const composed = composeFormatifDescriptionsFromFlags({
-        objectives: relevantTPs,
-        kktpMap,
-        showMap,
-        subjectName: selectedSubject?.name
-      });
-      finalHighDesc = composed.highestCompetenceDesc;
-      finalLowDesc = composed.lowestCompetenceDesc;
-    }
-
     setEditsByStudentId((prev) => {
       const cur = prev[stdId] || createEmptyEditState();
       return {
@@ -511,8 +484,8 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
           ...cur,
           kktpValues: { ...formatifDraftKktp },
           showValues: { ...formatifDraftShow },
-          highestCompetenceDesc: finalHighDesc,
-          lowestCompetenceDesc: finalLowDesc,
+          highestCompetenceDesc: formatifDraftHighDesc,
+          lowestCompetenceDesc: formatifDraftLowDesc,
           formatifDirty: true
         }
       };
@@ -1866,9 +1839,10 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
           Boolean(
             activeRow?.isProtected && !(currentUser.role === 'admin' && allowAdminOverrideLocked)
           );
+
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-900/60 backdrop-blur-xs">
-            <div className="bg-white rounded-2xl shadow-2xl border border-slate-300 w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="bg-white rounded-2xl shadow-2xl border border-slate-300 w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
               <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
                 <div>
                   <h3 className="text-sm font-extrabold text-slate-900">
@@ -1889,9 +1863,10 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
 
               <div className="p-5 overflow-y-auto space-y-4 text-xs">
                 <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    KKTP: <strong>0</strong> = Belum Mencapai, <strong>1</strong> = Mencapai &nbsp;•&nbsp; Tampil/Tidak: <strong>0</strong> = Tidak Ditampilkan, <strong>1</strong> = Ditampilkan
-                  </span>
+                  <div>
+                    <strong>KKTP:</strong> <strong>0</strong> = Belum Mencapai, <strong>1</strong> = Mencapai &nbsp;•&nbsp;
+                    <strong>Tampil/Tidak:</strong> <strong>0</strong> = Tidak Ditampilkan, <strong>1</strong> = Ditampilkan
+                  </div>
                   {!modalLocked && relevantTPs.length > 0 && (
                     <button
                       type="button"
@@ -1916,8 +1891,8 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
                         <tr>
                           <th className="border-b px-3 py-2 text-center w-16">TP</th>
                           <th className="border-b px-3 py-2 text-left">Uraian Tujuan Pembelajaran</th>
-                          <th className="border-b px-3 py-2 text-center w-28">KKTP (0/1)</th>
-                          <th className="border-b px-3 py-2 text-center w-32">Tampil/Tidak (0/1)</th>
+                          <th className="border-b px-3 py-2 text-center w-24">KKTP (0/1)</th>
+                          <th className="border-b px-3 py-2 text-center w-28">Tampil/Tidak (0/1)</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
@@ -1927,7 +1902,7 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
                           return (
                             <tr key={tp.id} className="hover:bg-slate-50">
                               <td className="px-3 py-2 text-center font-bold text-slate-700">
-                                TP {tpIdx + 1}
+                                {tp.code || `TP ${tpIdx + 1}`}
                               </td>
                               <td className="px-3 py-2 text-slate-800 leading-snug">
                                 {tp.materi && <div className="font-bold text-slate-900">{tp.materi}</div>}
@@ -1995,28 +1970,28 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">
-                      Deskripsi Capaian Tertinggi dalam Rapor
+                    <label className="block font-bold text-emerald-900 mb-1">
+                      Deskripsi Capaian Tertinggi (TP Optimal)
                     </label>
                     <textarea
                       rows={3}
                       disabled={modalLocked}
                       value={formatifDraftHighDesc}
                       onChange={(e) => setFormatifDraftHighDesc(e.target.value)}
-                      placeholder="Deskripsi capaian tertinggi..."
+                      placeholder="Deskripsi capaian yang sudah dikuasai..."
                       className="w-full p-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 bg-white disabled:bg-slate-100"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">
-                      Deskripsi Capaian Terendah dalam Rapor
+                    <label className="block font-bold text-amber-900 mb-1">
+                      Deskripsi Perlu Pendampingan
                     </label>
                     <textarea
                       rows={3}
                       disabled={modalLocked}
                       value={formatifDraftLowDesc}
                       onChange={(e) => setFormatifDraftLowDesc(e.target.value)}
-                      placeholder="Deskripsi capaian terendah..."
+                      placeholder="Deskripsi kompetensi yang perlu pendampingan..."
                       className="w-full p-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 bg-white disabled:bg-slate-100"
                     />
                   </div>
@@ -2071,11 +2046,21 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
                     Belum ada BAB
                   </th>
                 ) : (
-                  columns.map((col, idx) => (
+                  columns.map((col, idx) => {
+                    const hasPhSource =
+                      computedRows.some((r) => Boolean(r.existingScore?.dailyAssessmentSources?.[col.chapterId])) ||
+                      summativeAssessments.some(
+                        (sa) => sa.chapterId === col.chapterId && sa.source === 'penilaian_harian'
+                      );
+                    return (
                     <th
                       key={col.key}
                       className="border-r border-slate-200 px-2 py-2.5 text-center min-w-[92px] bg-slate-50"
-                      title={col.subLabel || col.label}
+                      title={
+                        hasPhSource
+                          ? `${col.subLabel || col.label} — Nilai berasal dari sinkronisasi Penilaian Harian`
+                          : col.subLabel || col.label
+                      }
                     >
                       <div className="font-extrabold text-slate-900">BAB {idx + 1}</div>
                       {col.subLabel && (
@@ -2083,8 +2068,14 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
                           {col.subLabel}
                         </div>
                       )}
+                      {hasPhSource && (
+                        <div className="text-[9px] font-bold text-blue-700 mt-0.5">
+                          Dari Penilaian Harian
+                        </div>
+                      )}
                     </th>
-                  ))
+                    );
+                  })
                 )}
 
                 <th className="border-r border-slate-200 px-2.5 py-2.5 text-center min-w-[95px] bg-indigo-50/70 text-indigo-900 font-bold">
@@ -2151,6 +2142,10 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
                     (id) => edit.showValues?.[id] === '1'
                   ).length;
                   const hasKktpFilled = kktpKeys.length > 0;
+                  const hasAnyDesc = Boolean(
+                    (edit.highestCompetenceDesc || '').trim() ||
+                      (edit.lowestCompetenceDesc || '').trim()
+                  );
 
                   const sasDisplayStr = weights.sasConducted
                     ? edit.sasValue !== ''
@@ -2187,7 +2182,11 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
                       {/* Rekap Formatif (Klik untuk buka modal KKTP 0/1 & Tampil) */}
                       <td
                         onClick={() => openFormatifModal(std.id)}
-                        title="Klik untuk mengisi KKTP (0/1), Tampil/Tidak (0/1), & Deskripsi Rapor"
+                        title={
+                          hasAnyDesc
+                            ? `${edit.highestCompetenceDesc || ''} ${edit.lowestCompetenceDesc || ''}`.trim()
+                            : 'Klik untuk mengisi KKTP (0/1), Tampil/Tidak (0/1), & Deskripsi Formatif'
+                        }
                         className="border-r border-slate-200 px-2 py-2 text-center bg-teal-50/20 hover:bg-teal-50/70 cursor-pointer transition"
                       >
                         {hasKktpFilled ? (
@@ -2197,6 +2196,10 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
                             </div>
                             <div className="text-[10px] text-teal-700">{tampilCount} tampil</div>
                           </div>
+                        ) : hasAnyDesc ? (
+                          <span className="text-[11px] font-semibold text-teal-700">
+                            Deskripsi tersimpan
+                          </span>
                         ) : (
                           <span className="text-[11px] text-slate-400 font-medium hover:text-teal-700">
                             Belum diisi
@@ -2213,8 +2216,16 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
                         columns.map((col, colIdx) => {
                           const rawVal = edit.cellValues[col.key] ?? '';
                           const check = parseNumericScoreInput(rawVal);
+                          const phMeta = row.existingScore?.dailyAssessmentSources?.[col.chapterId];
+                          const phTooltip = phMeta
+                            ? `Dari Penilaian Harian (${phMeta.sourcePhLabels.join(', ')})`
+                            : undefined;
                           return (
-                            <td key={col.key} className="border-r border-slate-200 p-0">
+                            <td
+                              key={col.key}
+                              title={phTooltip}
+                              className="border-r border-slate-200 p-0"
+                            >
                               <input
                                 type="text"
                                 inputMode="decimal"

@@ -2,12 +2,16 @@ import {
   doc,
   getDoc,
   getDocFromServer,
+  getDocFromCache,
   setDoc,
   deleteDoc,
   collection,
   getDocs,
+  getDocsFromCache,
   writeBatch,
   onSnapshot,
+  query,
+  where,
   disableNetwork,
   enableNetwork
 } from 'firebase/firestore';
@@ -47,6 +51,7 @@ import {
   KokurikulerDescription,
   AssessmentPolicyConfig,
   SummativeAssessmentPlan,
+  DailyAssessmentRecord,
   SaveOperationResult
 } from '../types/erapor';
 import { sanitizeUserForPublicProfile } from './authService';
@@ -54,6 +59,14 @@ import { detectScoreServerConflict } from '../utils/authorizationGuard';
 import { SubjectDescriptionBank, mergeDescriptionBankWithDefaults } from '../utils/descriptionBank';
 import { normalizeAssessmentPolicy } from '../utils/tpAnalysisAndDescription';
 import { sortClassrooms } from '../utils/classroomSort';
+import {
+  getPacificQuotaDateKey,
+  isQuotaFlagActiveForToday,
+  classifyCloudConnectionError,
+  isQuotaExceededError as checkQuotaExceededError,
+  QuotaOperationKind,
+  detectQuotaOperationKind
+} from '../utils/cloudSyncHelpers';
 
 export type CloudSyncStatus = 'connected' | 'syncing' | 'synced' | 'offline' | 'error' | 'quota_exceeded';
 
@@ -69,19 +82,36 @@ export interface CloudSyncState {
 type SyncStateListener = (state: CloudSyncState) => void;
 const listeners: Set<SyncStateListener> = new Set();
 
-// Track quota exhaustion state
-let isCloudQuotaExhausted = false;
+// Track read vs write quota exhaustion separately so a daily Spark write cap
+// never prevents reading existing scores from Cloud Firestore.
+const QUOTA_WRITE_DATE_KEY = 'erapor_firestore_write_quota_date';
+const QUOTA_READ_DATE_KEY = 'erapor_firestore_read_quota_date';
 
-// Check if quota exhaustion was flagged in localStorage
+let isWriteQuotaExhausted = false;
+let isReadQuotaExhausted = false;
+
 try {
+  const writeDate = localStorage.getItem(QUOTA_WRITE_DATE_KEY);
+  if (isQuotaFlagActiveForToday('true', writeDate)) {
+    isWriteQuotaExhausted = true;
+  } else if (writeDate) {
+    localStorage.removeItem(QUOTA_WRITE_DATE_KEY);
+  }
+
+  const readDate = localStorage.getItem(QUOTA_READ_DATE_KEY);
+  if (isQuotaFlagActiveForToday('true', readDate)) {
+    isReadQuotaExhausted = true;
+    disableNetwork(db).catch(() => {});
+  } else if (readDate) {
+    localStorage.removeItem(QUOTA_READ_DATE_KEY);
+  }
+
+  // Migrate legacy combined quota flag into write-only flag so Cloud reads still run on boot
   const savedQuotaFlag = localStorage.getItem('erapor_firestore_quota_exhausted');
   if (savedQuotaFlag) {
     const quotaDate = localStorage.getItem('erapor_firestore_quota_date');
-    const todayStr = new Date().toDateString();
-    if (quotaDate === todayStr) {
-      isCloudQuotaExhausted = true;
-      // Immediately disable network to prevent background retry loops and error spam
-      disableNetwork(db).catch(() => {});
+    if (isQuotaFlagActiveForToday(savedQuotaFlag, quotaDate)) {
+      isWriteQuotaExhausted = true;
     } else {
       localStorage.removeItem('erapor_firestore_quota_exhausted');
       localStorage.removeItem('erapor_firestore_quota_date');
@@ -91,58 +121,105 @@ try {
   // Ignore localStorage access issues
 }
 
+const isAnyQuotaExhausted = () => isWriteQuotaExhausted || isReadQuotaExhausted;
+
 let currentSyncState: CloudSyncState = {
-  status: isCloudQuotaExhausted ? 'quota_exceeded' : 'connected',
+  status: isAnyQuotaExhausted() ? 'quota_exceeded' : 'connected',
   lastSyncTime: null,
-  message: isCloudQuotaExhausted
-    ? 'Mode Penyimpanan Lokal Aktif (Batas Kuota Cloud Harian Tercapai - data aman di browser)'
+  message: isReadQuotaExhausted
+    ? 'Mode Penyimpanan Lokal Aktif (Kuota baca Cloud harian tercapai - reset ~15.00 WIB, seluruh nilai aman di browser)'
+    : isWriteQuotaExhausted
+    ? 'Kuota Simpan Cloud Harian Tercapai (Nilai Cloud tetap dapat dimuat; simpanan baru aman di browser hingga ~15.00 WIB)'
     : 'Cloud Firebase Siap & Terhubung',
   isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
-  quotaExceeded: isCloudQuotaExhausted
+  quotaExceeded: isAnyQuotaExhausted()
 };
 
-export async function markQuotaExceeded(errMessage?: string) {
-  isCloudQuotaExhausted = true;
+export function isQuotaExhaustedNow(): boolean {
+  return isAnyQuotaExhausted();
+}
+
+export function isWriteQuotaExhaustedNow(): boolean {
+  return isWriteQuotaExhausted;
+}
+
+export function isReadQuotaExhaustedNow(): boolean {
+  return isReadQuotaExhausted;
+}
+
+export async function markQuotaExceeded(
+  errMessage?: string,
+  fallbackKind: QuotaOperationKind = 'write'
+) {
+  const opKind = detectQuotaOperationKind(errMessage, fallbackKind);
+  const todayKey = getPacificQuotaDateKey();
+
+  if (syncDebounceTimer) {
+    clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = null;
+  }
+
+  if (opKind === 'read') {
+    isReadQuotaExhausted = true;
+    try {
+      localStorage.setItem(QUOTA_READ_DATE_KEY, todayKey);
+      sessionStorage.setItem('erapor_firestore_quota_exhausted', 'true');
+    } catch {}
+    updateSyncState({
+      status: 'quota_exceeded',
+      quotaExceeded: true,
+      isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+      message:
+        'Mode Penyimpanan Lokal Aktif (Batas kuota baca Cloud harian tercapai, reset otomatis ~15.00 WIB - seluruh nilai aman di browser).'
+    });
+    try {
+      await disableNetwork(db);
+      console.info('[Firestore] Network disabled: free daily read limit reached. Local persistence active.');
+    } catch {}
+    return;
+  }
+
+  // Write quota exhausted: keep network enabled so Cloud scores can still be read into Leger/Rapor!
+  isWriteQuotaExhausted = true;
   try {
+    localStorage.setItem(QUOTA_WRITE_DATE_KEY, todayKey);
     localStorage.setItem('erapor_firestore_quota_exhausted', 'true');
-    localStorage.setItem('erapor_firestore_quota_date', new Date().toDateString());
+    localStorage.setItem('erapor_firestore_quota_date', todayKey);
     sessionStorage.setItem('erapor_firestore_quota_exhausted', 'true');
   } catch {}
   updateSyncState({
     status: 'quota_exceeded',
     quotaExceeded: true,
-    message: 'Mode Penyimpanan Lokal Aktif (Batas kuota harian Cloud Firebase tercapai - seluruh nilai aman 100% di browser).'
+    isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    message:
+      'Kuota simpan Cloud harian tercapai (reset ~15.00 WIB). Pembacaan nilai Cloud tetap aktif & perubahan baru tersimpan aman di browser.'
   });
-  try {
-    // Disable network on Firestore SDK instance to stop repeated quota error retries
-    await disableNetwork(db);
-    console.info('[Firestore] Network disabled: free quota limit reached. Local persistence active.');
-  } catch (e) {
-    // Ignore error if already disabled
-  }
 }
 
 export function isQuotaExceededError(err: any): boolean {
-  if (!err) return false;
-  const msg = (err?.message || String(err || '')).toLowerCase();
-  const code = (err?.code || '').toLowerCase();
-  return (
-    code === 'resource-exhausted' ||
-    msg.includes('resource-exhausted') ||
-    msg.includes('quota limit exceeded') ||
-    msg.includes('quota exceeded') ||
-    msg.includes('free daily write units') ||
-    msg.includes('free daily read units') ||
-    msg.includes('free tier database')
-  );
+  return checkQuotaExceededError(err);
 }
+
 export async function reconnectToCloud(): Promise<void> {
-  isCloudQuotaExhausted = false;
+  isWriteQuotaExhausted = false;
+  isReadQuotaExhausted = false;
+  if (syncDebounceTimer) {
+    clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = null;
+  }
   try {
+    localStorage.removeItem(QUOTA_WRITE_DATE_KEY);
+    localStorage.removeItem(QUOTA_READ_DATE_KEY);
     localStorage.removeItem('erapor_firestore_quota_exhausted');
     localStorage.removeItem('erapor_firestore_quota_date');
     sessionStorage.removeItem('erapor_firestore_quota_exhausted');
-    await enableNetwork(db);
+    updateSyncState({
+      status: 'syncing',
+      quotaExceeded: false,
+      isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+      message: 'Mencoba menghubungkan kembali ke Cloud Firestore...'
+    });
+    await withTimeout(enableNetwork(db), 8000);
     console.info('[Firestore] Network re-enabled by user.');
   } catch (e) {
     console.error('[Firestore] Failed to re-enable network:', e);
@@ -324,31 +401,72 @@ export async function testFirestoreConnection(forceCheck: boolean = false): Prom
   message: string;
   latencyMs?: number;
   quotaExceeded?: boolean;
+  readAvailable?: boolean;
+  writeQuotaExceeded?: boolean;
+  readQuotaExceeded?: boolean;
 }> {
-  if (isCloudQuotaExhausted && !forceCheck) {
+  if (isReadQuotaExhausted && !forceCheck) {
+    updateSyncState({
+      status: 'quota_exceeded',
+      quotaExceeded: true,
+      isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+      message:
+        'Batas kuota baca harian Cloud Firebase tercapai (reset ~15.00 WIB). Mode penyimpanan lokal aktif & aman.'
+    });
     return {
       success: false,
       quotaExceeded: true,
-      message: 'Batas kuota harian Cloud Firebase tercapai. Mode penyimpanan lokal aktif & aman.'
+      readAvailable: false,
+      readQuotaExceeded: true,
+      writeQuotaExceeded: isWriteQuotaExhausted,
+      message:
+        'Batas kuota baca harian Cloud Firebase tercapai (reset ~15.00 WIB). Mode penyimpanan lokal aktif & aman.'
     };
   }
 
   const start = Date.now();
   try {
     if (forceCheck) {
-      await enableNetwork(db).catch(() => {});
+      isWriteQuotaExhausted = false;
+      isReadQuotaExhausted = false;
+      await withTimeout(enableNetwork(db), 8000).catch(() => {});
     }
-    await ensureFirebaseAuth();
+    await withTimeout(ensureFirebaseAuth(), 8000).catch(() => {});
 
-    // Test server reachability with getDocFromServer
-    await getDocFromServer(doc(db, 'application_settings', 'app_state'));
+    // Test server reachability with getDocFromServer under strict timeout
+    await withTimeout(getDocFromServer(doc(db, 'application_settings', 'app_state')), 10000);
     const latency = Date.now() - start;
-    isCloudQuotaExhausted = false;
+    isReadQuotaExhausted = false;
     try {
-      localStorage.removeItem('erapor_firestore_quota_exhausted');
-      localStorage.removeItem('erapor_firestore_quota_date');
-      sessionStorage.removeItem('erapor_firestore_quota_exhausted');
+      localStorage.removeItem(QUOTA_READ_DATE_KEY);
+      if (forceCheck) {
+        isWriteQuotaExhausted = false;
+        localStorage.removeItem(QUOTA_WRITE_DATE_KEY);
+        localStorage.removeItem('erapor_firestore_quota_exhausted');
+        localStorage.removeItem('erapor_firestore_quota_date');
+        sessionStorage.removeItem('erapor_firestore_quota_exhausted');
+      }
     } catch {}
+
+    if (isWriteQuotaExhausted) {
+      const msg =
+        'Cloud dapat dibaca, namun kuota simpan harian (20K tulis) tercapai hingga ~15.00 WIB. Nilai tetap aman di browser.';
+      updateSyncState({
+        status: 'quota_exceeded',
+        message: msg,
+        isOnline: true,
+        quotaExceeded: true
+      });
+      return {
+        success: true,
+        readAvailable: true,
+        writeQuotaExceeded: true,
+        quotaExceeded: true,
+        message: msg,
+        latencyMs: latency
+      };
+    }
+
     updateSyncState({
       status: 'connected',
       message: `Terhubung ke Cloud Firestore (${latency} ms)`,
@@ -357,49 +475,71 @@ export async function testFirestoreConnection(forceCheck: boolean = false): Prom
     });
     return {
       success: true,
+      readAvailable: true,
+      writeQuotaExceeded: false,
       message: `Koneksi Cloud Firestore aktif dan stabil (Latensi: ${latency} ms).`,
       latencyMs: latency
     };
   } catch (error: any) {
     const latency = Date.now() - start;
-    if (isQuotaExceededError(error)) {
-      await markQuotaExceeded(error.message);
+    const browserOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    const classified = classifyCloudConnectionError(error, browserOnline, isReadQuotaExhausted);
+
+    if (classified.kind === 'quota_exceeded') {
+      await markQuotaExceeded(error?.message, 'read');
       return {
         success: false,
         quotaExceeded: true,
-        message: 'Batas kuota harian Cloud Firebase tercapai. Mode Penyimpanan Lokal aman diaktifkan.',
+        readAvailable: false,
+        readQuotaExceeded: true,
+        writeQuotaExceeded: isWriteQuotaExhausted,
+        message: classified.message,
         latencyMs: latency
       };
     }
-    if (error?.message?.includes('the client is offline')) {
+
+    if (classified.kind === 'offline_browser' || classified.kind === 'offline_server') {
       updateSyncState({
         status: 'offline',
-        message: 'Koneksi internet terputus (Offline)',
-        isOnline: false
+        quotaExceeded: false,
+        message: classified.message,
+        isOnline: browserOnline
       });
       return {
         success: false,
-        message: 'Tidak dapat menjangkau server Firestore. Periksa koneksi internet Anda.',
+        readAvailable: false,
+        message: classified.message,
         latencyMs: latency
       };
     }
-    if (error?.code === 'auth/unauthorized-domain' || error?.message?.includes('unauthorized-domain')) {
-      const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'domain Vercel Anda';
+
+    if (classified.kind === 'unauthorized_domain') {
+      const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'domain Anda';
+      const domainMsg = `Domain '${currentHost}' belum diizinkan di Firebase Console. Tambahkan domain ini di Authentication > Authorized domains.`;
+      updateSyncState({
+        status: 'error',
+        quotaExceeded: false,
+        message: domainMsg,
+        isOnline: browserOnline
+      });
       return {
         success: false,
-        message: `Domain '${currentHost}' belum diizinkan di Firebase Console. Tambahkan domain ini di Authentication > Authorized domains.`,
+        readAvailable: false,
+        message: domainMsg,
         latencyMs: latency
       };
     }
-    // Server responded (even if document not found or initial permission check passed)
+
     updateSyncState({
-      status: 'connected',
-      message: `Terhubung ke Cloud Firestore (${latency} ms)`,
-      isOnline: true
+      status: 'error',
+      quotaExceeded: false,
+      message: classified.message,
+      isOnline: browserOnline
     });
     return {
-      success: true,
-      message: `Koneksi Cloud Firestore aktif dan stabil (Latensi: ${latency} ms).`,
+      success: false,
+      readAvailable: false,
+      message: classified.message,
       latencyMs: latency
     };
   }
@@ -417,12 +557,12 @@ export async function syncAllToFirestore(
   user?: User,
   onProgress?: (msg: string) => void
 ): Promise<{ success: boolean; count: number; error?: string; quotaExceeded?: boolean }> {
-  // If cloud quota is exhausted, immediately return with local persistence confirmation without throwing
-  if (isCloudQuotaExhausted) {
+  // If cloud write quota is exhausted, immediately return with local persistence confirmation without throwing
+  if (isWriteQuotaExhausted) {
     updateSyncState({
       status: 'quota_exceeded',
       quotaExceeded: true,
-      message: 'Penyimpanan Lokal Aktif (Batas kuota harian Cloud Firebase tercapai - data aman 100% di browser).'
+      message: 'Penyimpanan Lokal Aktif (Batas kuota tulis Cloud Firebase tercapai - data aman 100% di browser).'
     });
     return {
       success: true,
@@ -735,6 +875,15 @@ export async function syncAllToFirestore(
         15000
       );
     }
+    if (Array.isArray(dbData.dailyAssessments) && dbData.dailyAssessments.length > 0) {
+      const phOps = dbData.dailyAssessments
+        .filter((rec) => rec && rec.id && !isEntityDeleted('daily_assessments', rec.id))
+        .map((rec) => ({
+          ref: doc(db, 'application_settings', sanitizeDocId(rec.id)),
+          data: { ...rec, docType: 'penilaian_harian' as const }
+        }));
+      await commitInBatches(phOps, 'Mengunggah data Penilaian Harian', false);
+    }
     totalCount += 1;
 
     updateSyncState({
@@ -745,21 +894,25 @@ export async function syncAllToFirestore(
 
     return { success: true, count: totalCount };
   } catch (err: any) {
-    if (isQuotaExceededError(err)) {
-      markQuotaExceeded(err?.message);
+    const browserOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    const classified = classifyCloudConnectionError(err, browserOnline, isWriteQuotaExhausted);
+    if (classified.kind === 'quota_exceeded') {
+      await markQuotaExceeded(err?.message, 'write');
       return {
         success: true,
         count: 0,
         quotaExceeded: true,
-        error: 'Batas kuota harian Cloud Firebase tercapai. Data tersimpan aman di penyimpanan lokal browser.'
+        error: classified.message
       };
     }
     console.warn('Notice in syncAllToFirestore:', err?.message || err);
     updateSyncState({
-      status: 'connected',
-      message: 'Data disimpan di penyimpanan lokal (Cloud dalam proses sinkronisasi)'
+      status: classified.kind === 'offline_browser' || classified.kind === 'offline_server' ? 'offline' : 'error',
+      quotaExceeded: false,
+      isOnline: browserOnline,
+      message: classified.message
     });
-    return { success: false, count: 0, error: err?.message || String(err) };
+    return { success: false, count: 0, error: classified.message };
   }
 }
 
@@ -768,7 +921,7 @@ export async function syncAllToFirestore(
  * Used during a partial purge to ensure cloud data doesn't "restore" deleted local data.
  */
 export async function wipeFirestoreMasterCollections(): Promise<void> {
-  if (isCloudQuotaExhausted) return;
+  if (isWriteQuotaExhausted) return;
   try {
     await ensureFirebaseAuth();
     updateSyncState({ status: 'syncing', message: 'Membersihkan data master di Cloud Firestore...' });
@@ -836,7 +989,7 @@ export async function wipeFirestoreScoresCollections(
   options: WipeScoresCloudOptions = {},
   onProgress?: (msg: string) => void
 ): Promise<WipeScoresCloudResult> {
-  if (isCloudQuotaExhausted) {
+  if (isWriteQuotaExhausted) {
     return {
       success: false,
       deletedCount: 0,
@@ -951,6 +1104,23 @@ export async function wipeFirestoreScoresCollections(
       }
     }
 
+    if (clearIntracurricularScores) {
+      try {
+        const phSnap = await withTimeout(
+          getDocs(query(collection(db, 'application_settings'), where('docType', '==', 'penilaian_harian'))),
+          15000
+        );
+        if (!phSnap.empty) {
+          const phBatch = writeBatch(db);
+          phSnap.docs.forEach((docSnap) => phBatch.delete(docSnap.ref));
+          await withTimeout(phBatch.commit(), 15000);
+          deletedCount += phSnap.docs.length;
+        }
+      } catch {
+        // Non-fatal if index or collection empty
+      }
+    }
+
     // Clear stale score/chapter tombstones so deleted IDs don't bloat tombstones doc
     const wipedTombstoneKeys = [
       ...(clearIntracurricularScores
@@ -1042,20 +1212,32 @@ export async function wipeFirestoreScoresCollections(
   }
 }
 
-/**
- * Fetch latest database from Cloud Firestore
- */
-export async function fetchFromFirestore(): Promise<Partial<AppDatabase> | null> {
-  if (isCloudQuotaExhausted) {
-    return null;
-  }
-  try {
-    await ensureFirebaseAuth();
-    updateSyncState({ status: 'syncing', message: 'Mengambil data dari Cloud Firestore...' });
+export interface FetchFromFirestoreResult {
+  status: 'success' | 'empty' | 'quota_exceeded' | 'offline' | 'error';
+  data: Partial<AppDatabase> | null;
+  fromCache?: boolean;
+  message?: string;
+}
 
+type SafeQueryRes<T> = { ok: true; value: T } | { ok: false; err: any };
+
+async function safeQuery<T>(promise: Promise<T>): Promise<SafeQueryRes<T>> {
+  try {
+    const value = await promise;
+    return { ok: true, value };
+  } catch (err) {
+    return { ok: false, err };
+  }
+}
+
+/**
+ * Fallback reader that retrieves the latest persisted Cloud snapshot from
+ * Firestore's IndexedDB cache when the network is offline or read-quota limited.
+ */
+export async function fetchFromFirestoreCacheOnly(): Promise<Partial<AppDatabase> | null> {
+  try {
     const [
       schoolDoc,
-      tombstonesDoc,
       studentsSnap,
       teachersSnap,
       classroomsSnap,
@@ -1063,155 +1245,471 @@ export async function fetchFromFirestore(): Promise<Partial<AppDatabase> | null>
       scoresSnap,
       attendanceSnap,
       notesSnap,
-      ekskulSnap,
       studentEkskulSnap,
-      curriculaSnap,
       tpsSnap,
-      usersSnap,
-      teachingAssignmentsSnap,
       formativeSnap,
       summativeSnap,
       kktpSnap,
       finalConfigSnap,
-      kokurikulerDimensionsSnap,
-      kokurikulerThemesSnap,
-      kokurikulerGroupsSnap,
-      kokurikulerActivitiesSnap,
-      kokurikulerScoresSnap,
-      kokurikulerDescriptionsSnap,
-      descriptionBankDoc,
-      assessmentPolicyDoc,
       chaptersSnap,
-      summativePlansSnap
+      summativePlansSnap,
+      assessmentPolicyDoc,
+      descriptionBankDoc,
+      dailyAssessmentsSnap
     ] = await Promise.all([
-      getDoc(doc(db, 'schools', 'smpn1rangsang')),
-      getDoc(doc(db, 'application_settings', 'tombstones')).catch(() => null),
-      getDocs(collection(db, 'students')),
-      getDocs(collection(db, 'teachers')),
-      getDocs(collection(db, 'classrooms')),
-      getDocs(collection(db, 'subjects')),
-      getDocs(collection(db, 'assessment_scores')),
-      getDocs(collection(db, 'attendance')),
-      getDocs(collection(db, 'homeroom_notes')),
-      getDocs(collection(db, 'extracurriculars')),
-      getDocs(collection(db, 'student_extracurriculars')),
-      getDocs(collection(db, 'curricula')),
-      getDocs(collection(db, 'assessments')),
-      getDocs(collection(db, 'users')),
-      getDocs(collection(db, 'teaching_assignments')),
-      getDocs(collection(db, 'formative_assessments')),
-      getDocs(collection(db, 'summative_assessments')),
-      getDocs(collection(db, 'kktp_configs')),
-      getDocs(collection(db, 'final_score_configs')),
-      getDocs(collection(db, 'kokurikuler_dimensions')).catch(() => null),
-      getDocs(collection(db, 'kokurikuler_themes')).catch(() => null),
-      getDocs(collection(db, 'kokurikuler_groups')).catch(() => null),
-      getDocs(collection(db, 'kokurikuler_activities')).catch(() => null),
-      getDocs(collection(db, 'kokurikuler_scores')).catch(() => null),
-      getDocs(collection(db, 'kokurikuler_descriptions')).catch(() => null),
-      getDoc(doc(db, 'application_settings', 'description_bank')).catch(() => null),
-      getDoc(doc(db, 'application_settings', 'assessment_policy')).catch(() => null),
-      getDocs(collection(db, 'summative_chapters')).catch(() => null),
-      getDocs(collection(db, 'summative_plans')).catch(() => null)
+      getDocFromCache(doc(db, 'schools', 'smpn1rangsang')).catch(() => null),
+      getDocsFromCache(collection(db, 'students')).catch(() => null),
+      getDocsFromCache(collection(db, 'teachers')).catch(() => null),
+      getDocsFromCache(collection(db, 'classrooms')).catch(() => null),
+      getDocsFromCache(collection(db, 'subjects')).catch(() => null),
+      getDocsFromCache(collection(db, 'assessment_scores')).catch(() => null),
+      getDocsFromCache(collection(db, 'attendance')).catch(() => null),
+      getDocsFromCache(collection(db, 'homeroom_notes')).catch(() => null),
+      getDocsFromCache(collection(db, 'student_extracurriculars')).catch(() => null),
+      getDocsFromCache(collection(db, 'assessments')).catch(() => null),
+      getDocsFromCache(collection(db, 'formative_assessments')).catch(() => null),
+      getDocsFromCache(collection(db, 'summative_assessments')).catch(() => null),
+      getDocsFromCache(collection(db, 'kktp_configs')).catch(() => null),
+      getDocsFromCache(collection(db, 'final_score_configs')).catch(() => null),
+      getDocsFromCache(collection(db, 'summative_chapters')).catch(() => null),
+      getDocsFromCache(collection(db, 'summative_plans')).catch(() => null),
+      getDocFromCache(doc(db, 'application_settings', 'assessment_policy')).catch(() => null),
+      getDocFromCache(doc(db, 'application_settings', 'description_bank')).catch(() => null),
+      getDocsFromCache(query(collection(db, 'application_settings'), where('docType', '==', 'penilaian_harian'))).catch(() => null)
     ]);
 
-    if (tombstonesDoc && (tombstonesDoc as any).exists && (tombstonesDoc as any).exists()) {
-      updateTombstonesFromCloud((tombstonesDoc as any).data() as Record<string, string[]>);
+    const hasCachedScores =
+      (scoresSnap && !scoresSnap.empty) ||
+      (formativeSnap && !formativeSnap.empty) ||
+      (summativeSnap && !summativeSnap.empty) ||
+      (dailyAssessmentsSnap && !dailyAssessmentsSnap.empty);
+
+    const hasCachedCore =
+      (schoolDoc && schoolDoc.exists()) ||
+      (studentsSnap && !studentsSnap.empty) ||
+      hasCachedScores;
+
+    if (!hasCachedCore) return null;
+
+    const descriptionBankData =
+      descriptionBankDoc && descriptionBankDoc.exists()
+        ? (descriptionBankDoc.data()?.items as SubjectDescriptionBank[] | undefined)
+        : undefined;
+    const assessmentPolicyData =
+      assessmentPolicyDoc && assessmentPolicyDoc.exists()
+        ? (assessmentPolicyDoc.data() as AssessmentPolicyConfig | undefined)
+        : undefined;
+
+    return {
+      ...(schoolDoc && schoolDoc.exists() ? { schoolProfile: schoolDoc.data() as SchoolProfile } : {}),
+      ...(studentsSnap && !studentsSnap.empty ? { students: studentsSnap.docs.map((d) => d.data() as Student) } : {}),
+      ...(teachersSnap && !teachersSnap.empty ? { teachers: teachersSnap.docs.map((d) => d.data() as Teacher) } : {}),
+      ...(classroomsSnap && !classroomsSnap.empty
+        ? { classrooms: sortClassrooms(classroomsSnap.docs.map((d) => d.data() as Classroom)) }
+        : {}),
+      ...(subjectsSnap && !subjectsSnap.empty ? { subjects: subjectsSnap.docs.map((d) => d.data() as Subject) } : {}),
+      ...(scoresSnap && !scoresSnap.empty ? { scores: scoresSnap.docs.map((d) => d.data() as AssessmentScore) } : {}),
+      ...(attendanceSnap && !attendanceSnap.empty
+        ? { attendance: attendanceSnap.docs.map((d) => d.data() as Attendance) }
+        : {}),
+      ...(notesSnap && !notesSnap.empty ? { homeroomNotes: notesSnap.docs.map((d) => d.data() as HomeroomNote) } : {}),
+      ...(studentEkskulSnap && !studentEkskulSnap.empty
+        ? { studentExtracurriculars: studentEkskulSnap.docs.map((d) => d.data() as StudentExtracurricular) }
+        : {}),
+      ...(tpsSnap && !tpsSnap.empty ? { learningObjectives: tpsSnap.docs.map((d) => d.data() as LearningObjective) } : {}),
+      ...(chaptersSnap && !chaptersSnap.empty
+        ? { learningChapters: chaptersSnap.docs.map((d) => d.data() as LearningChapter) }
+        : {}),
+      ...(summativePlansSnap && !summativePlansSnap.empty
+        ? { summativePlans: summativePlansSnap.docs.map((d) => d.data() as SummativeAssessmentPlan) }
+        : {}),
+      ...(formativeSnap && !formativeSnap.empty
+        ? { formativeAssessments: formativeSnap.docs.map((d) => d.data() as FormativeAssessment) }
+        : {}),
+      ...(summativeSnap && !summativeSnap.empty
+        ? { summativeAssessments: summativeSnap.docs.map((d) => d.data() as SummativeAssessment) }
+        : {}),
+      ...(kktpSnap && !kktpSnap.empty ? { kktpConfigs: kktpSnap.docs.map((d) => d.data() as KKTPConfig) } : {}),
+      ...(finalConfigSnap && !finalConfigSnap.empty
+        ? { finalScoreConfigs: finalConfigSnap.docs.map((d) => d.data() as SubjectFinalScoreConfig) }
+        : {}),
+      ...(Array.isArray(descriptionBankData) && descriptionBankData.length > 0
+        ? { descriptionBank: mergeDescriptionBankWithDefaults(descriptionBankData) }
+        : {}),
+      ...(assessmentPolicyData ? { assessmentPolicy: normalizeAssessmentPolicy(assessmentPolicyData) } : {}),
+      ...(dailyAssessmentsSnap && !dailyAssessmentsSnap.empty
+        ? {
+            dailyAssessments: dailyAssessmentsSnap.docs
+              .map((d) => d.data() as DailyAssessmentRecord)
+              .filter((r) => Boolean(r && r.id))
+          }
+        : {})
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch latest database from Cloud Firestore with per-collection fault isolation
+ * and IndexedDB cache recovery so partial errors never discard assessment scores.
+ */
+export async function fetchFromFirestoreDetailed(forceRead: boolean = false): Promise<FetchFromFirestoreResult> {
+  if (forceRead) {
+    isReadQuotaExhausted = false;
+    try {
+      localStorage.removeItem(QUOTA_READ_DATE_KEY);
+    } catch {}
+    await withTimeout(enableNetwork(db), 8000).catch(() => {});
+  }
+
+  if (isReadQuotaExhausted && !forceRead) {
+    const cached = await fetchFromFirestoreCacheOnly();
+    if (cached) {
+      return {
+        status: 'success',
+        data: cached,
+        fromCache: true,
+        message: 'Data nilai dipulihkan dari cache Cloud lokal.'
+      };
+    }
+    return {
+      status: 'quota_exceeded',
+      data: null,
+      message: 'Mode Penyimpanan Lokal Aktif (Kuota baca Cloud harian tercapai).'
+    };
+  }
+
+  try {
+    await withTimeout(ensureFirebaseAuth(), 8000).catch(() => {});
+    updateSyncState({ status: 'syncing', message: 'Mengambil data terbaru dari Cloud Firestore...' });
+
+    const [
+      schoolRes,
+      tombstonesRes,
+      studentsRes,
+      teachersRes,
+      classroomsRes,
+      subjectsRes,
+      scoresRes,
+      attendanceRes,
+      notesRes,
+      ekskulRes,
+      studentEkskulRes,
+      curriculaRes,
+      tpsRes,
+      usersRes,
+      teachingAssignmentsRes,
+      formativeRes,
+      summativeRes,
+      kktpRes,
+      finalConfigRes,
+      kokurikulerDimensionsRes,
+      kokurikulerThemesRes,
+      kokurikulerGroupsRes,
+      kokurikulerActivitiesRes,
+      kokurikulerScoresRes,
+      kokurikulerDescriptionsRes,
+      descriptionBankRes,
+      assessmentPolicyRes,
+      chaptersRes,
+      summativePlansRes,
+      dailyAssessmentsRes
+    ] = await withTimeout(
+      Promise.all([
+        safeQuery(getDoc(doc(db, 'schools', 'smpn1rangsang'))),
+        safeQuery(getDoc(doc(db, 'application_settings', 'tombstones'))),
+        safeQuery(getDocs(collection(db, 'students'))),
+        safeQuery(getDocs(collection(db, 'teachers'))),
+        safeQuery(getDocs(collection(db, 'classrooms'))),
+        safeQuery(getDocs(collection(db, 'subjects'))),
+        safeQuery(getDocs(collection(db, 'assessment_scores'))),
+        safeQuery(getDocs(collection(db, 'attendance'))),
+        safeQuery(getDocs(collection(db, 'homeroom_notes'))),
+        safeQuery(getDocs(collection(db, 'extracurriculars'))),
+        safeQuery(getDocs(collection(db, 'student_extracurriculars'))),
+        safeQuery(getDocs(collection(db, 'curricula'))),
+        safeQuery(getDocs(collection(db, 'assessments'))),
+        safeQuery(getDocs(collection(db, 'users'))),
+        safeQuery(getDocs(collection(db, 'teaching_assignments'))),
+        safeQuery(getDocs(collection(db, 'formative_assessments'))),
+        safeQuery(getDocs(collection(db, 'summative_assessments'))),
+        safeQuery(getDocs(collection(db, 'kktp_configs'))),
+        safeQuery(getDocs(collection(db, 'final_score_configs'))),
+        safeQuery(getDocs(collection(db, 'kokurikuler_dimensions'))),
+        safeQuery(getDocs(collection(db, 'kokurikuler_themes'))),
+        safeQuery(getDocs(collection(db, 'kokurikuler_groups'))),
+        safeQuery(getDocs(collection(db, 'kokurikuler_activities'))),
+        safeQuery(getDocs(collection(db, 'kokurikuler_scores'))),
+        safeQuery(getDocs(collection(db, 'kokurikuler_descriptions'))),
+        safeQuery(getDoc(doc(db, 'application_settings', 'description_bank'))),
+        safeQuery(getDoc(doc(db, 'application_settings', 'assessment_policy'))),
+        safeQuery(getDocs(collection(db, 'summative_chapters'))),
+        safeQuery(getDocs(collection(db, 'summative_plans'))),
+        safeQuery(getDocs(query(collection(db, 'application_settings'), where('docType', '==', 'penilaian_harian'))))
+      ]),
+      25000
+    );
+
+    const allResults: SafeQueryRes<any>[] = [
+      schoolRes,
+      tombstonesRes,
+      studentsRes,
+      teachersRes,
+      classroomsRes,
+      subjectsRes,
+      scoresRes,
+      attendanceRes,
+      notesRes,
+      ekskulRes,
+      studentEkskulRes,
+      curriculaRes,
+      tpsRes,
+      usersRes,
+      teachingAssignmentsRes,
+      formativeRes,
+      summativeRes,
+      kktpRes,
+      finalConfigRes,
+      kokurikulerDimensionsRes,
+      kokurikulerThemesRes,
+      kokurikulerGroupsRes,
+      kokurikulerActivitiesRes,
+      kokurikulerScoresRes,
+      kokurikulerDescriptionsRes,
+      descriptionBankRes,
+      assessmentPolicyRes,
+      chaptersRes,
+      summativePlansRes,
+      dailyAssessmentsRes
+    ];
+
+    const firstQuotaErr = allResults.find((r) => !r.ok && isQuotaExceededError(r.err));
+    const anySucceeded = allResults.some((r) => r.ok);
+
+    if (!anySucceeded) {
+      const firstErr = allResults.find((r) => !r.ok)?.err;
+      if (firstQuotaErr) {
+        await markQuotaExceeded((firstQuotaErr as any).err?.message, 'read');
+        const cached = await fetchFromFirestoreCacheOnly();
+        if (cached) {
+          return {
+            status: 'success',
+            data: cached,
+            fromCache: true,
+            message: 'Kuota baca Cloud harian tercapai; nilai dipulihkan dari cache Cloud lokal.'
+          };
+        }
+        return {
+          status: 'quota_exceeded',
+          data: null,
+          message: 'Kuota baca Cloud harian tercapai.'
+        };
+      }
+      const cached = await fetchFromFirestoreCacheOnly();
+      if (cached) {
+        return {
+          status: 'success',
+          data: cached,
+          fromCache: true,
+          message: 'Server Cloud belum merespons; data dimuat dari cache lokal.'
+        };
+      }
+      const browserOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+      const classified = classifyCloudConnectionError(firstErr, browserOnline, isReadQuotaExhausted);
+      const isOffline = classified.kind === 'offline_browser' || classified.kind === 'offline_server';
+      updateSyncState({
+        status: isOffline ? 'offline' : 'error',
+        quotaExceeded: false,
+        isOnline: browserOnline,
+        message: classified.message
+      });
+      return { status: isOffline ? 'offline' : 'error', data: null, message: classified.message };
+    }
+
+    if (tombstonesRes.ok && tombstonesRes.value.exists()) {
+      updateTombstonesFromCloud(tombstonesRes.value.data() as Record<string, string[]>);
     }
 
     const descriptionBankData =
-      descriptionBankDoc && (descriptionBankDoc as any).exists && (descriptionBankDoc as any).exists()
-        ? ((descriptionBankDoc as any).data()?.items as SubjectDescriptionBank[] | undefined)
+      descriptionBankRes.ok && descriptionBankRes.value.exists()
+        ? (descriptionBankRes.value.data()?.items as SubjectDescriptionBank[] | undefined)
         : undefined;
     const assessmentPolicyData =
-      assessmentPolicyDoc && (assessmentPolicyDoc as any).exists && (assessmentPolicyDoc as any).exists()
-        ? ((assessmentPolicyDoc as any).data() as AssessmentPolicyConfig | undefined)
+      assessmentPolicyRes.ok && assessmentPolicyRes.value.exists()
+        ? (assessmentPolicyRes.value.data() as AssessmentPolicyConfig | undefined)
         : undefined;
 
-    const hasAnyCloudData = 
-      schoolDoc.exists() || 
-      !studentsSnap.empty || 
-      !teachersSnap.empty || 
-      !scoresSnap.empty ||
-      !formativeSnap.empty ||
-      !summativeSnap.empty ||
-      (chaptersSnap && !chaptersSnap.empty) ||
-      (summativePlansSnap && !summativePlansSnap.empty) ||
-      (kokurikulerGroupsSnap && !kokurikulerGroupsSnap.empty);
+    const hasAnyCloudData =
+      (schoolRes.ok && schoolRes.value.exists()) ||
+      (studentsRes.ok && !studentsRes.value.empty) ||
+      (teachersRes.ok && !teachersRes.value.empty) ||
+      (scoresRes.ok && !scoresRes.value.empty) ||
+      (formativeRes.ok && !formativeRes.value.empty) ||
+      (summativeRes.ok && !summativeRes.value.empty) ||
+      (chaptersRes.ok && !chaptersRes.value.empty) ||
+      (summativePlansRes.ok && !summativePlansRes.value.empty) ||
+      (dailyAssessmentsRes.ok && !dailyAssessmentsRes.value.empty) ||
+      (kokurikulerGroupsRes.ok && !kokurikulerGroupsRes.value.empty);
 
     if (!hasAnyCloudData) {
+      const coreReadsSucceeded =
+        schoolRes.ok && studentsRes.ok && teachersRes.ok && scoresRes.ok && formativeRes.ok && summativeRes.ok;
+      if (!coreReadsSucceeded) {
+        const cached = await fetchFromFirestoreCacheOnly();
+        if (cached) {
+          return {
+            status: 'success',
+            data: cached,
+            fromCache: true,
+            message: 'Sebagian pembacaan Cloud tertunda; data nilai dimuat dari cache lokal.'
+          };
+        }
+        if (firstQuotaErr) {
+          await markQuotaExceeded((firstQuotaErr as any).err?.message, 'read');
+          return {
+            status: 'quota_exceeded',
+            data: null,
+            message: 'Kuota baca Cloud harian tercapai.'
+          };
+        }
+        return {
+          status: 'error',
+          data: null,
+          message: 'Gagal membaca koleksi utama dari Cloud Firestore.'
+        };
+      }
+
       updateSyncState({
-        status: 'connected',
+        status: isWriteQuotaExhausted ? 'quota_exceeded' : 'connected',
+        quotaExceeded: isWriteQuotaExhausted,
+        isOnline: true,
         message: 'Cloud Firebase aktif (database cloud kosong, siap sinkronisasi awal)'
       });
-      return null;
+      return { status: 'empty', data: null };
+    }
+
+    if (firstQuotaErr) {
+      // Partial read quota hit: record without disabling reads that already succeeded
+      await markQuotaExceeded((firstQuotaErr as any).err?.message, 'read');
     }
 
     const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
-      status: 'synced',
+      status: isWriteQuotaExhausted ? 'quota_exceeded' : 'synced',
+      quotaExceeded: isWriteQuotaExhausted,
+      isOnline: true,
       lastSyncTime: nowStr,
-      message: `Data berhasil ditarik dari Cloud Firestore (${nowStr})`
+      message: isWriteQuotaExhausted
+        ? `Nilai dari Cloud berhasil dimuat (${nowStr}). Penyimpanan baru sementara lokal hingga kuota tulis reset (~15.00 WIB).`
+        : `Data & nilai berhasil dimuat dari Cloud Firestore (${nowStr})`
     });
 
-    return {
-      ...(schoolDoc.exists() ? { schoolProfile: schoolDoc.data() as SchoolProfile } : {}),
-      students: studentsSnap.docs.map((d) => d.data() as Student),
-      teachers: teachersSnap.docs.map((d) => d.data() as Teacher),
-      classrooms: sortClassrooms(classroomsSnap.docs.map((d) => d.data() as Classroom)),
-      subjects: subjectsSnap.docs.map((d) => d.data() as Subject),
-      scores: scoresSnap.docs.map((d) => d.data() as AssessmentScore),
-      attendance: attendanceSnap.docs.map((d) => d.data() as Attendance),
-      homeroomNotes: notesSnap.docs.map((d) => d.data() as HomeroomNote),
-      extracurriculars: ekskulSnap.docs.map((d) => d.data() as Extracurricular),
-      studentExtracurriculars: studentEkskulSnap.docs.map((d) => d.data() as StudentExtracurricular),
-      curricula: curriculaSnap.docs.map((d) => d.data() as Curriculum),
-      learningObjectives: tpsSnap.docs.map((d) => d.data() as LearningObjective),
-      users: usersSnap.docs.map((d) => d.data() as User),
-      teachingAssignments: teachingAssignmentsSnap.docs.map((d) => d.data() as TeachingAssignment),
-      ...(chaptersSnap ? { learningChapters: chaptersSnap.docs.map((d) => d.data() as LearningChapter) } : {}),
-      ...(summativePlansSnap ? { summativePlans: summativePlansSnap.docs.map((d) => d.data() as SummativeAssessmentPlan) } : {}),
-      formativeAssessments: formativeSnap.docs.map((d) => d.data() as FormativeAssessment),
-      summativeAssessments: summativeSnap.docs.map((d) => d.data() as SummativeAssessment),
-      kktpConfigs: kktpSnap.docs.map((d) => d.data() as KKTPConfig),
-      finalScoreConfigs: finalConfigSnap.docs.map((d) => d.data() as SubjectFinalScoreConfig),
+    const data: Partial<AppDatabase> = {
+      ...(schoolRes.ok && schoolRes.value.exists() ? { schoolProfile: schoolRes.value.data() as SchoolProfile } : {}),
+      ...(studentsRes.ok ? { students: studentsRes.value.docs.map((d) => d.data() as Student) } : {}),
+      ...(teachersRes.ok ? { teachers: teachersRes.value.docs.map((d) => d.data() as Teacher) } : {}),
+      ...(classroomsRes.ok
+        ? { classrooms: sortClassrooms(classroomsRes.value.docs.map((d) => d.data() as Classroom)) }
+        : {}),
+      ...(subjectsRes.ok ? { subjects: subjectsRes.value.docs.map((d) => d.data() as Subject) } : {}),
+      ...(scoresRes.ok ? { scores: scoresRes.value.docs.map((d) => d.data() as AssessmentScore) } : {}),
+      ...(attendanceRes.ok ? { attendance: attendanceRes.value.docs.map((d) => d.data() as Attendance) } : {}),
+      ...(notesRes.ok ? { homeroomNotes: notesRes.value.docs.map((d) => d.data() as HomeroomNote) } : {}),
+      ...(ekskulRes.ok ? { extracurriculars: ekskulRes.value.docs.map((d) => d.data() as Extracurricular) } : {}),
+      ...(studentEkskulRes.ok
+        ? { studentExtracurriculars: studentEkskulRes.value.docs.map((d) => d.data() as StudentExtracurricular) }
+        : {}),
+      ...(curriculaRes.ok ? { curricula: curriculaRes.value.docs.map((d) => d.data() as Curriculum) } : {}),
+      ...(tpsRes.ok ? { learningObjectives: tpsRes.value.docs.map((d) => d.data() as LearningObjective) } : {}),
+      ...(usersRes.ok ? { users: usersRes.value.docs.map((d) => d.data() as User) } : {}),
+      ...(teachingAssignmentsRes.ok
+        ? { teachingAssignments: teachingAssignmentsRes.value.docs.map((d) => d.data() as TeachingAssignment) }
+        : {}),
+      ...(chaptersRes.ok ? { learningChapters: chaptersRes.value.docs.map((d) => d.data() as LearningChapter) } : {}),
+      ...(summativePlansRes.ok
+        ? { summativePlans: summativePlansRes.value.docs.map((d) => d.data() as SummativeAssessmentPlan) }
+        : {}),
+      ...(formativeRes.ok
+        ? { formativeAssessments: formativeRes.value.docs.map((d) => d.data() as FormativeAssessment) }
+        : {}),
+      ...(summativeRes.ok
+        ? { summativeAssessments: summativeRes.value.docs.map((d) => d.data() as SummativeAssessment) }
+        : {}),
+      ...(kktpRes.ok ? { kktpConfigs: kktpRes.value.docs.map((d) => d.data() as KKTPConfig) } : {}),
+      ...(finalConfigRes.ok
+        ? { finalScoreConfigs: finalConfigRes.value.docs.map((d) => d.data() as SubjectFinalScoreConfig) }
+        : {}),
       ...(Array.isArray(descriptionBankData) && descriptionBankData.length > 0
         ? { descriptionBank: mergeDescriptionBankWithDefaults(descriptionBankData) }
         : {}),
       ...(assessmentPolicyData
         ? { assessmentPolicy: normalizeAssessmentPolicy(assessmentPolicyData) }
         : {}),
-      ...(kokurikulerDimensionsSnap && !kokurikulerDimensionsSnap.empty
-        ? { kokurikulerDimensions: kokurikulerDimensionsSnap.docs.map((d) => d.data() as KokurikulerDimensionMaster) }
+      ...(kokurikulerDimensionsRes.ok && !kokurikulerDimensionsRes.value.empty
+        ? { kokurikulerDimensions: kokurikulerDimensionsRes.value.docs.map((d) => d.data() as KokurikulerDimensionMaster) }
         : {}),
-      ...(kokurikulerThemesSnap && !kokurikulerThemesSnap.empty
-        ? { kokurikulerThemes: kokurikulerThemesSnap.docs.map((d) => d.data() as KokurikulerThemeMaster) }
+      ...(kokurikulerThemesRes.ok && !kokurikulerThemesRes.value.empty
+        ? { kokurikulerThemes: kokurikulerThemesRes.value.docs.map((d) => d.data() as KokurikulerThemeMaster) }
         : {}),
-      ...(kokurikulerGroupsSnap
-        ? { kokurikulerGroups: kokurikulerGroupsSnap.docs.map((d) => d.data() as KokurikulerGroup) }
+      ...(kokurikulerGroupsRes.ok
+        ? { kokurikulerGroups: kokurikulerGroupsRes.value.docs.map((d) => d.data() as KokurikulerGroup) }
         : {}),
-      ...(kokurikulerActivitiesSnap
-        ? { kokurikulerActivities: kokurikulerActivitiesSnap.docs.map((d) => d.data() as KokurikulerActivity) }
+      ...(kokurikulerActivitiesRes.ok
+        ? { kokurikulerActivities: kokurikulerActivitiesRes.value.docs.map((d) => d.data() as KokurikulerActivity) }
         : {}),
-      ...(kokurikulerScoresSnap
-        ? { kokurikulerScores: kokurikulerScoresSnap.docs.map((d) => d.data() as KokurikulerScore) }
+      ...(kokurikulerScoresRes.ok
+        ? { kokurikulerScores: kokurikulerScoresRes.value.docs.map((d) => d.data() as KokurikulerScore) }
         : {}),
-      ...(kokurikulerDescriptionsSnap
-        ? { kokurikulerDescriptions: kokurikulerDescriptionsSnap.docs.map((d) => d.data() as KokurikulerDescription) }
+      ...(kokurikulerDescriptionsRes.ok
+        ? { kokurikulerDescriptions: kokurikulerDescriptionsRes.value.docs.map((d) => d.data() as KokurikulerDescription) }
+        : {}),
+      ...(dailyAssessmentsRes.ok
+        ? {
+            dailyAssessments: dailyAssessmentsRes.value.docs
+              .map((d) => d.data() as DailyAssessmentRecord)
+              .filter((r) => Boolean(r && r.id))
+          }
         : {})
     };
+    return { status: 'success', data };
   } catch (err: any) {
-    if (isQuotaExceededError(err)) {
-      await markQuotaExceeded(err?.message);
-      return null;
+    const cached = await fetchFromFirestoreCacheOnly();
+    if (cached) {
+      return {
+        status: 'success',
+        data: cached,
+        fromCache: true,
+        message: 'Data nilai dipulihkan dari cache Cloud lokal.'
+      };
     }
+
+    const browserOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    const classified = classifyCloudConnectionError(err, browserOnline, isReadQuotaExhausted);
+
+    if (classified.kind === 'quota_exceeded') {
+      await markQuotaExceeded(err?.message, 'read');
+      return { status: 'quota_exceeded', data: null, message: classified.message };
+    }
+
     console.warn('Notice in fetchFromFirestore:', err?.message || err);
+    const isOffline = classified.kind === 'offline_browser' || classified.kind === 'offline_server';
     updateSyncState({
-      status: 'connected',
-      message: 'Cloud Firebase aktif (menggunakan data lokal terverifikasi)'
+      status: isOffline ? 'offline' : 'error',
+      quotaExceeded: false,
+      isOnline: browserOnline,
+      message: classified.message
     });
-    return null;
+    return { status: isOffline ? 'offline' : 'error', data: null, message: classified.message };
   }
+}
+
+/**
+ * Fetch latest database from Cloud Firestore
+ */
+export async function fetchFromFirestore(forceRead: boolean = false): Promise<Partial<AppDatabase> | null> {
+  const res = await fetchFromFirestoreDetailed(forceRead);
+  return res.data;
 }
 
 // Automatic debounced sync helper
@@ -1226,7 +1724,7 @@ let syncDebounceTimer: any = null;
  * whenever any data changes in the application.
  */
 export function queueAutoSyncToFirestore(dbData: AppDatabase, delayMs: number = 2000): void {
-  if (isCloudQuotaExhausted) {
+  if (isWriteQuotaExhausted) {
     // Quota reached: rely seamlessly on localStorage
     updateSyncState({
       status: 'quota_exceeded',
@@ -1289,6 +1787,7 @@ export interface FirestoreRealtimePayload {
   kokurikulerDescriptions?: KokurikulerDescription[];
   descriptionBank?: SubjectDescriptionBank[];
   assessmentPolicy?: AssessmentPolicyConfig;
+  dailyAssessments?: DailyAssessmentRecord[];
   removedDocIds?: Record<string, string[]>;
 }
 
@@ -1299,7 +1798,7 @@ export interface FirestoreRealtimePayload {
 export function listenToFirestoreRealtime(
   onDataUpdate: (payload: FirestoreRealtimePayload) => void
 ): () => void {
-  if (isCloudQuotaExhausted) {
+  if (isReadQuotaExhausted) {
     return () => {};
   }
 
@@ -1332,7 +1831,7 @@ export function listenToFirestoreRealtime(
       },
       (err) => {
         if (isQuotaExceededError(err)) {
-          markQuotaExceeded();
+          markQuotaExceeded(err?.message, 'read');
         } else {
           console.warn(`Real-time ${collectionName} listener note:`, err?.message || err);
         }
@@ -1360,7 +1859,7 @@ export function listenToFirestoreRealtime(
         }
       },
       (err) => {
-        if (isQuotaExceededError(err)) markQuotaExceeded();
+        if (isQuotaExceededError(err)) markQuotaExceeded(err?.message, 'read');
       }
     ),
     onSnapshot(
@@ -1371,7 +1870,30 @@ export function listenToFirestoreRealtime(
         }
       },
       (err) => {
-        if (isQuotaExceededError(err)) markQuotaExceeded();
+        if (isQuotaExceededError(err)) markQuotaExceeded(err?.message, 'read');
+      }
+    ),
+    onSnapshot(
+      query(collection(db, 'application_settings'), where('docType', '==', 'penilaian_harian')),
+      (snapshot) => {
+        const items: DailyAssessmentRecord[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as DailyAssessmentRecord;
+          if (data && data.id) items.push(data);
+        });
+        const removedIds: string[] = [];
+        snapshot.docChanges().forEach((change) => {
+          if (change.type === 'removed') {
+            removedIds.push(change.doc.id);
+          }
+        });
+        onDataUpdate({
+          dailyAssessments: items,
+          removedDocIds: removedIds.length > 0 ? { dailyAssessments: removedIds } : undefined
+        });
+      },
+      (err) => {
+        if (isQuotaExceededError(err)) markQuotaExceeded(err?.message, 'read');
       }
     )
   ];
@@ -1391,7 +1913,7 @@ export async function checkScoresConflictBeforeSave(
   currentUserId?: string
 ): Promise<{ hasConflict: boolean; conflicts: { id: string; message: string; serverUpdatedAt?: string }[] }> {
   const conflicts: { id: string; message: string; serverUpdatedAt?: string }[] = [];
-  if (isCloudQuotaExhausted || scores.length === 0 || Object.keys(baseUpdatedAtById).length === 0) {
+  if (isReadQuotaExhausted || scores.length === 0 || Object.keys(baseUpdatedAtById).length === 0) {
     return { hasConflict: false, conflicts };
   }
 
@@ -1438,7 +1960,7 @@ export async function saveScoresToFirestoreDirect(
     checkConflicts?: boolean;
   }
 ): Promise<SaveOperationResult<AssessmentScore>> {
-  if (isCloudQuotaExhausted) {
+  if (isWriteQuotaExhausted) {
     updateSyncState({
       status: 'quota_exceeded',
       quotaExceeded: true,
@@ -1558,7 +2080,7 @@ export async function surgicalSync(
   docId: string,
   data: any
 ): Promise<{ success: boolean; savedToServer?: boolean; error?: string; quotaExceeded?: boolean }> {
-  if (isCloudQuotaExhausted) {
+  if (isWriteQuotaExhausted) {
     return {
       success: false,
       savedToServer: false,
@@ -1616,7 +2138,7 @@ export async function saveBatchToFirestoreDirect<T extends { id: string }>(
       message: 'Tidak ada data yang perlu disimpan ke server.'
     };
   }
-  if (isCloudQuotaExhausted) {
+  if (isWriteQuotaExhausted) {
     return {
       success: false,
       savedToServer: false,
@@ -1693,7 +2215,7 @@ export async function saveBatchToFirestoreDirect<T extends { id: string }>(
  * Delete a document from Cloud Firestore directly so deleted records do not reappear on refresh.
  */
 export async function deleteDocFromFirestore(collectionName: string, docId: string): Promise<boolean> {
-  if (isCloudQuotaExhausted) return true;
+  if (isWriteQuotaExhausted) return true;
   addDeletedEntityId(collectionName, docId);
   try {
     await withTimeout(ensureFirebaseAuth(), 8000).catch(() => {});
@@ -1701,7 +2223,7 @@ export async function deleteDocFromFirestore(collectionName: string, docId: stri
     return true;
   } catch (err: any) {
     if (isQuotaExceededError(err)) {
-      markQuotaExceeded();
+      markQuotaExceeded(err?.message, 'write');
       return true;
     } else {
       console.warn(`Failed to delete ${collectionName}/${docId} from Firestore:`, err);
@@ -1717,7 +2239,7 @@ export async function deleteBatchFromFirestoreDirect(
   const uniqueIds = Array.from(new Set(docIds.filter(Boolean)));
   if (uniqueIds.length === 0) return true;
   uniqueIds.forEach((id) => addDeletedEntityId(collectionName, id));
-  if (isCloudQuotaExhausted) return true;
+  if (isWriteQuotaExhausted) return true;
 
   try {
     await withTimeout(ensureFirebaseAuth(), 8000).catch(() => {});
@@ -1733,7 +2255,7 @@ export async function deleteBatchFromFirestoreDirect(
     return true;
   } catch (err: any) {
     if (isQuotaExceededError(err)) {
-      markQuotaExceeded();
+      markQuotaExceeded(err?.message, 'write');
       return true;
     }
     console.warn(`Failed to batch delete from ${collectionName}:`, err);
@@ -1748,7 +2270,7 @@ export async function deleteBatchFromFirestoreDirect(
 export async function saveKokurikulerScoresDirect(
   scores: KokurikulerScore[]
 ): Promise<{ success: boolean; count: number; error?: string; quotaExceeded?: boolean }> {
-  if (isCloudQuotaExhausted) {
+  if (isWriteQuotaExhausted) {
     return {
       success: false,
       count: 0,
@@ -1812,7 +2334,7 @@ export async function saveKokurikulerScoresDirect(
 export async function saveKokurikulerDescriptionsDirect(
   descriptions: KokurikulerDescription[]
 ): Promise<{ success: boolean; count: number; error?: string; quotaExceeded?: boolean }> {
-  if (isCloudQuotaExhausted) {
+  if (isWriteQuotaExhausted) {
     return {
       success: false,
       count: 0,
@@ -1889,4 +2411,68 @@ export async function saveDescriptionBankDirect(
   });
 }
 
+/**
+ * Direct full-document save for a DailyAssessmentRecord (Penilaian Harian)
+ * into application_settings/ph_ctx_* so removed columns, mappings, or cleared cells
+ * are genuinely deleted in Cloud Firestore without requiring firestore.rules changes.
+ */
+export async function saveDailyAssessmentRecordDirect(
+  record: DailyAssessmentRecord
+): Promise<SaveOperationResult<DailyAssessmentRecord>> {
+  if (isWriteQuotaExhausted) {
+    return {
+      success: false,
+      savedToServer: false,
+      status: 'LOCAL_ONLY_QUOTA',
+      count: 0,
+      quotaExceeded: true,
+      message: 'Kuota harian Cloud Firebase tercapai. Data Penilaian Harian tersimpan aman di browser.'
+    };
+  }
+  try {
+    await ensureFirebaseAuth();
+    const docId = sanitizeDocId(record.id);
+    const payload: DailyAssessmentRecord = {
+      ...record,
+      docType: 'penilaian_harian'
+    };
+    await withTimeout(setDoc(doc(db, 'application_settings', docId), cleanForFirestore(payload)), 15000);
+    const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    updateSyncState({
+      status: 'synced',
+      lastSyncTime: nowStr,
+      message: `Data Penilaian Harian berhasil disimpan ke Cloud Firestore (${nowStr})`
+    });
+    return {
+      success: true,
+      savedToServer: true,
+      status: 'SAVED_SERVER',
+      count: 1,
+      message: `Data Penilaian Harian berhasil tersimpan ke server Firestore (${nowStr}).`,
+      timestamp: new Date().toISOString()
+    };
+  } catch (err: any) {
+    if (isQuotaExceededError(err)) {
+      await markQuotaExceeded(err?.message);
+      return {
+        success: false,
+        savedToServer: false,
+        status: 'LOCAL_ONLY_QUOTA',
+        count: 0,
+        quotaExceeded: true,
+        message: 'Batas kuota harian Cloud Firebase tercapai. Data tersimpan aman di browser.',
+        error: err?.message
+      };
+    }
+    const errMsg = err?.message || String(err);
+    return {
+      success: false,
+      savedToServer: false,
+      status: 'FAILED_SERVER',
+      count: 0,
+      message: `Gagal menyimpan Penilaian Harian ke server Firestore: ${errMsg}`,
+      error: errMsg
+    };
+  }
+}
 

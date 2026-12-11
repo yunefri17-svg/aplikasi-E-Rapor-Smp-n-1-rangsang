@@ -43,6 +43,7 @@ interface DashboardViewProps {
     isOnline: boolean;
     quotaExceeded?: boolean;
   };
+  onReconnect?: () => Promise<void> | void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -55,8 +56,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   currentUser,
   onNavigate,
   onOpenQuickSettings,
-  cloudSyncState
+  cloudSyncState,
+  onReconnect
 }) => {
+  const [isReconnecting, setIsReconnecting] = React.useState(false);
+
+  const handleReconnectClick = async () => {
+    if (isReconnecting) return;
+    if (onReconnect) {
+      setIsReconnecting(true);
+      try {
+        await onReconnect();
+      } finally {
+        setIsReconnecting(false);
+      }
+    } else {
+      onNavigate('pengaturan-aplikasi');
+    }
+  };
   const isWaliKelas = currentUser.role === 'walikelas';
   const userClass = classrooms.find((c) => c.id === currentUser.classId);
 
@@ -273,7 +290,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
   }
 
-  const isLocalOnly = cloudSyncState?.status === 'quota_exceeded' || cloudSyncState?.status === 'offline';
+  const isLocalOnly =
+    cloudSyncState?.status === 'quota_exceeded' ||
+    cloudSyncState?.status === 'offline' ||
+    cloudSyncState?.status === 'error';
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
@@ -292,35 +312,44 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <h3 className={`font-bold text-sm ${
                 cloudSyncState?.status === 'quota_exceeded' ? 'text-amber-900' : 'text-rose-900'
               }`}>
-                {cloudSyncState?.status === 'quota_exceeded' ? 'Mode Penyimpanan Lokal (Quota Terlampaui)' : 'Koneksi Terputus'}
+                {cloudSyncState?.status === 'quota_exceeded'
+                  ? 'Mode Penyimpanan Lokal (Kuota Harian Cloud Tercapai)'
+                  : cloudSyncState?.status === 'error'
+                  ? 'Gangguan Koneksi Server Cloud'
+                  : 'Koneksi Server Cloud Terputus'}
               </h3>
               <p className={`text-xs mt-1 leading-relaxed max-w-2xl ${
                 cloudSyncState?.status === 'quota_exceeded' ? 'text-amber-800/80' : 'text-rose-800/80'
               }`}>
-                {cloudSyncState?.status === 'quota_exceeded' 
-                  ? 'Batas harian Cloud tercapai. Data Anda tetap tersimpan AMAN di browser ini, tetapi perubahan tidak akan muncul di HP/Laptop lain secara otomatis sampai besok. Gunakan fitur Ekspor JSON untuk memindahkan data antar perangkat jika mendesak.'
-                  : 'Sistem tidak dapat terhubung ke server Cloud. Pastikan koneksi internet stabil agar data dapat disinkronkan ke HP/Laptop lain.'}
+                {cloudSyncState?.status === 'quota_exceeded'
+                  ? 'Batas harian Cloud Spark tercapai (reset otomatis sekitar pukul 15.00 WIB). Seluruh nilai & data Anda tetap tersimpan AMAN di browser ini dan tidak akan hilang. Setelah kuota pulih, klik Coba Hubungkan Kembali untuk menyinkronkan ke perangkat lain.'
+                  : `${cloudSyncState?.message || 'Sistem tidak dapat terhubung ke server Cloud saat ini.'} Seluruh nilai yang sudah diinput tetap tersimpan AMAN di browser ini.`}
               </p>
               <div className="mt-3 flex gap-2">
-                <button 
+                <button
+                  type="button"
                   onClick={() => onNavigate('pengaturan-aplikasi')}
-                  className="px-3 py-1.5 rounded-lg bg-white/50 hover:bg-white text-[11px] font-bold text-slate-800 border border-slate-200 transition flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-lg bg-white/70 hover:bg-white text-[11px] font-bold text-slate-800 border border-slate-200 transition flex items-center gap-1.5 cursor-pointer"
                 >
                   <Settings className="w-3.5 h-3.5" />
                   Pengaturan Sinkronisasi
                 </button>
-                <button 
-                  onClick={() => onNavigate('dashboard')} // Triggers re-render and check
-                  className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-[11px] font-bold shadow-sm hover:bg-blue-700 transition"
+                <button
+                  type="button"
+                  onClick={handleReconnectClick}
+                  disabled={isReconnecting}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-[11px] font-bold shadow-sm hover:bg-blue-700 disabled:opacity-60 transition cursor-pointer"
                 >
-                  Coba Hubungkan Kembali
+                  {isReconnecting ? 'Menghubungkan...' : 'Coba Hubungkan Kembali'}
                 </button>
               </div>
             </div>
           </div>
           <div className="flex flex-col items-end gap-2 shrink-0">
-             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Penyimpanan: LOKAL</span>
-             <div className="w-3 h-3 rounded-full bg-amber-500 animate-pulse" />
+             <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Penyimpanan: LOKAL (AMAN)</span>
+             <div className={`w-3 h-3 rounded-full animate-pulse ${
+               cloudSyncState?.status === 'quota_exceeded' ? 'bg-amber-500' : 'bg-rose-500'
+             }`} />
           </div>
         </div>
       )}
