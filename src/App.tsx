@@ -446,16 +446,15 @@ export default function App() {
       ),
       curricula:
         remoteData.curricula && remoteData.curricula.length > 0 ? remoteData.curricula : prev.curricula,
-      learningObjectives:
-        remoteData.learningObjectives !== undefined
-          ? cleanRemoteObjectives
-          : prev.learningObjectives.filter(
-              (tp) =>
-                tp &&
-                tp.id &&
-                !isEntityDeleted('assessments', tp.id) &&
-                !isEntityDeleted('learningObjectives', tp.id)
-            ),
+      learningObjectives: mergePreservingLocalRecords(
+        prev.learningObjectives,
+        remoteData.learningObjectives !== undefined ? cleanRemoteObjectives : undefined,
+        {
+          isDeleted: (id) =>
+            isEntityDeleted('assessments', id) || isEntityDeleted('learningObjectives', id),
+          preserveLocalOnlyIf: (tp) => Boolean(tp.updatedAt)
+        }
+      ),
       scores: mergePreservingLocalRecords(prev.scores, remoteData.scores, {
         keyFn: scoreKey,
         scoresClearedAt: effectiveClearedAt
@@ -509,15 +508,14 @@ export default function App() {
           scoresClearedAt: effectiveClearedAt
         }
       ),
-      summativePlans: (remoteData.summativePlans !== undefined
-        ? remoteData.summativePlans
-        : prev.summativePlans || []
-      ).filter(
-        (pl) =>
-          pl &&
-          pl.id &&
-          !isEntityDeleted('summative_plans', pl.id) &&
-          !isEntityDeleted('summativePlans', pl.id)
+      summativePlans: mergePreservingLocalRecords(
+        prev.summativePlans || [],
+        remoteData.summativePlans,
+        {
+          isDeleted: (id) =>
+            isEntityDeleted('summative_plans', id) || isEntityDeleted('summativePlans', id),
+          scoresClearedAt: effectiveClearedAt
+        }
       ),
       kktpConfigs: mergePreservingLocalRecords(prev.kktpConfigs, remoteData.kktpConfigs),
       finalScoreConfigs: mergePreservingLocalRecords(
@@ -612,7 +610,9 @@ export default function App() {
           'formativeAssessments',
           'summativeAssessments',
           'dailyAssessments',
+          'learningObjectives',
           'learningChapters',
+          'summativePlans',
           'kktpConfigs',
           'attendance',
           'homeroomNotes',
@@ -665,11 +665,20 @@ export default function App() {
               keyFn: key === 'scores' ? scoreKey : undefined,
               isDeleted: (id) => {
                 if (isEntityDeleted(key as string, id)) return true;
+                if (key === 'learningObjectives' && isEntityDeleted('assessments', id)) return true;
                 if (key === 'learningChapters' && isEntityDeleted('summative_chapters', id)) return true;
+                if (key === 'summativePlans' && isEntityDeleted('summative_plans', id)) return true;
                 return false;
               },
               removedIds: payload.removedDocIds?.[key as string],
-              scoresClearedAt: key === 'kktpConfigs' ? undefined : effectiveClearedAt
+              scoresClearedAt:
+                key === 'kktpConfigs' || key === 'learningObjectives'
+                  ? undefined
+                  : effectiveClearedAt,
+              preserveLocalOnlyIf:
+                key === 'learningObjectives'
+                  ? (item: any) => Boolean(item?.updatedAt)
+                  : undefined
             });
             if (JSON.stringify(currentList) !== JSON.stringify(mergedSafe)) {
               (updated as any)[key] = mergedSafe;
@@ -851,6 +860,7 @@ export default function App() {
             });
           }
 
+          const localBeforeMerge = dbRef.current;
           setDb((prev) => {
             const cleaned = mergeRemoteDatabaseSafely(prev, remoteData);
 
@@ -903,6 +913,11 @@ export default function App() {
 
             return cleaned;
           });
+
+          // Auto-push any TP, BAB, Rencana, Formatif, Sumatif, or Nilai created locally while quota was exceeded
+          if (!fetchRes.fromCache && !conn.writeQuotaExceeded) {
+            pushUnsyncedScoreDeltas(localBeforeMerge, remoteData).catch(() => {});
+          }
 
           // Attach real-time sync listeners only when reads are active (and not from local cache fallback)
           if (!fetchRes.fromCache && !isReadQuotaExhaustedNow()) {
@@ -963,6 +978,33 @@ export default function App() {
     const effectiveClearedAt =
       remoteData.assessmentPolicy?.scoresClearedAt || localDb.assessmentPolicy?.scoresClearedAt;
 
+    const pendingObjectives = getUnsyncedLocalRecords(
+      localDb.learningObjectives || [],
+      remoteData.learningObjectives,
+      {
+        isDeleted: (id) =>
+          isEntityDeleted('assessments', id) || isEntityDeleted('learningObjectives', id),
+        preserveLocalOnlyIf: (tp) => Boolean(tp.updatedAt)
+      }
+    );
+    const pendingChapters = getUnsyncedLocalRecords(
+      localDb.learningChapters || [],
+      remoteData.learningChapters,
+      {
+        isDeleted: (id) =>
+          isEntityDeleted('summative_chapters', id) || isEntityDeleted('learningChapters', id),
+        scoresClearedAt: effectiveClearedAt
+      }
+    );
+    const pendingPlans = getUnsyncedLocalRecords(
+      localDb.summativePlans || [],
+      remoteData.summativePlans,
+      {
+        isDeleted: (id) =>
+          isEntityDeleted('summative_plans', id) || isEntityDeleted('summativePlans', id),
+        scoresClearedAt: effectiveClearedAt
+      }
+    );
     const pendingScores = getUnsyncedLocalRecords(localDb.scores, remoteData.scores, {
       keyFn: scoreKey,
       scoresClearedAt: effectiveClearedAt
@@ -991,6 +1033,16 @@ export default function App() {
         scoresClearedAt: effectiveClearedAt
       }
     );
+    const pendingAttendance = getUnsyncedLocalRecords(
+      localDb.attendance || [],
+      remoteData.attendance,
+      { scoresClearedAt: effectiveClearedAt }
+    );
+    const pendingHomeroomNotes = getUnsyncedLocalRecords(
+      localDb.homeroomNotes || [],
+      remoteData.homeroomNotes,
+      { scoresClearedAt: effectiveClearedAt }
+    );
     const pendingKokScores = getUnsyncedLocalRecords(
       localDb.kokurikulerScores || [],
       remoteData.kokurikulerScores,
@@ -1003,6 +1055,18 @@ export default function App() {
     );
 
     let pushed = 0;
+    if (pendingObjectives.length > 0) {
+      const res = await saveBatchToFirestoreDirect('assessments', pendingObjectives);
+      if (res.success) pushed += res.count || pendingObjectives.length;
+    }
+    if (pendingChapters.length > 0) {
+      const res = await saveBatchToFirestoreDirect('summative_chapters', pendingChapters);
+      if (res.success) pushed += res.count || pendingChapters.length;
+    }
+    if (pendingPlans.length > 0) {
+      const res = await saveBatchToFirestoreDirect('summative_plans', pendingPlans);
+      if (res.success) pushed += res.count || pendingPlans.length;
+    }
     if (pendingScores.length > 0) {
       const res = await saveScoresToFirestoreDirect(pendingScores);
       if (res.success) pushed += res.count || pendingScores.length;
@@ -1018,6 +1082,14 @@ export default function App() {
     for (const rec of pendingDaily) {
       const res = await saveDailyAssessmentRecordDirect(rec);
       if (res.success) pushed += 1;
+    }
+    if (pendingAttendance.length > 0) {
+      const res = await saveBatchToFirestoreDirect('attendance', pendingAttendance);
+      if (res.success) pushed += res.count || pendingAttendance.length;
+    }
+    if (pendingHomeroomNotes.length > 0) {
+      const res = await saveBatchToFirestoreDirect('homeroom_notes', pendingHomeroomNotes);
+      if (res.success) pushed += res.count || pendingHomeroomNotes.length;
     }
     if (pendingKokScores.length > 0) {
       const res = await saveKokurikulerScoresDirect(pendingKokScores);
@@ -1567,7 +1639,11 @@ export default function App() {
 
   // Handlers for Attendance
   const handleSaveAttendance = (records: Attendance[]) => {
-    const changedRecords = filterChangedRecords(records, db.attendance);
+    const nowIso = new Date().toISOString();
+    const changedRecords = filterChangedRecords(records, db.attendance).map((rec) => ({
+      ...rec,
+      updatedAt: nowIso
+    }));
     if (changedRecords.length === 0) {
       return;
     }
@@ -1808,7 +1884,11 @@ export default function App() {
 
   // Handlers for Homeroom Notes
   const handleSaveHomeroomNotes = (notes: HomeroomNote[]) => {
-    const changedNotes = filterChangedRecords(notes, db.homeroomNotes);
+    const nowIso = new Date().toISOString();
+    const changedNotes = filterChangedRecords(notes, db.homeroomNotes).map((n) => ({
+      ...n,
+      updatedAt: nowIso
+    }));
     if (changedNotes.length === 0) return;
     updateDbAndSave((prev) => {
       const map = new Map(prev.homeroomNotes.map((n) => [n.id, n]));

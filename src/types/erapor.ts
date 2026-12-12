@@ -384,6 +384,7 @@ export interface Attendance {
   sakit: number;
   izin: number;
   alpa: number;
+  updatedAt?: string;
 }
 
 export interface Extracurricular {
@@ -415,6 +416,7 @@ export interface HomeroomNote {
   achievementNote: string;
   suggestions: string;
   promotionDecision?: 'Naik ke Kelas 8' | 'Naik ke Kelas 9' | 'Lulus' | 'Tinggal di Kelas 7' | 'Tinggal di Kelas 8' | 'Tidak Lulus' | 'Belum Ditentukan';
+  updatedAt?: string;
 }
 
 export interface AuditLog {

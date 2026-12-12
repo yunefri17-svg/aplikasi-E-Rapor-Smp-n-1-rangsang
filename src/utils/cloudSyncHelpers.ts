@@ -126,6 +126,7 @@ export interface MergePreservingOptions<T> {
   removedIds?: string[];
   scoresClearedAt?: string;
   sanitizeId?: (id: string) => string;
+  preserveLocalOnlyIf?: (item: T) => boolean;
 }
 
 const defaultSanitizeId = (id: string): string =>
@@ -157,7 +158,8 @@ export function mergePreservingLocalRecords<T extends Record<string, any>>(
     isDeleted,
     removedIds = [],
     scoresClearedAt,
-    sanitizeId = defaultSanitizeId
+    sanitizeId = defaultSanitizeId,
+    preserveLocalOnlyIf
   } = options;
 
   if (remoteList === undefined) {
@@ -211,6 +213,9 @@ export function mergePreservingLocalRecords<T extends Record<string, any>>(
 
     const remoteItem = mergedMap.get(k);
     if (!remoteItem) {
+      if (preserveLocalOnlyIf && !preserveLocalOnlyIf(localItem)) {
+        return;
+      }
       mergedMap.set(k, localItem);
       return;
     }
@@ -233,7 +238,7 @@ export function getUnsyncedLocalRecords<T extends Record<string, any>>(
   remoteList: T[] | undefined,
   options: MergePreservingOptions<T> = {}
 ): T[] {
-  const { keyFn, isDeleted, scoresClearedAt } = options;
+  const { keyFn, isDeleted, scoresClearedAt, preserveLocalOnlyIf } = options;
   const getKey = (item: T): string => {
     if (keyFn) return keyFn(item);
     return item?.id ? String(item.id) : '';
@@ -263,6 +268,9 @@ export function getUnsyncedLocalRecords<T extends Record<string, any>>(
 
     const remoteItem = remoteMap.get(k);
     if (!remoteItem) {
+      if (preserveLocalOnlyIf && !preserveLocalOnlyIf(localItem)) {
+        return;
+      }
       unsynced.push(localItem);
       return;
     }
