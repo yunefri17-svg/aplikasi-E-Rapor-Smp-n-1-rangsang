@@ -121,7 +121,11 @@ import {
   CloudSyncState,
   isEntityDeleted,
   addDeletedEntityId,
-  removeDeletedEntityId
+  removeDeletedEntityId,
+  bumpCloudAppStateMeta,
+  markPendingMasterCollection,
+  clearPendingMasterCollection,
+  hasPendingMasterCollection
 } from './services/firebaseSync';
 import {
   mergePreservingLocalRecords,
@@ -523,8 +527,14 @@ export default function App() {
         remoteData.finalScoreConfigs,
         { keyFn: (c) => `${c.subjectId}_${c.classId}` }
       ),
-      extracurriculars:
-        remoteData.extracurriculars !== undefined ? remoteData.extracurriculars : prev.extracurriculars,
+      extracurriculars: mergePreservingLocalRecords(
+        prev.extracurriculars,
+        remoteData.extracurriculars,
+        {
+          isDeleted: (id) => isEntityDeleted('extracurriculars', id),
+          preserveLocalOnlyIf: (e) => Boolean(e.updatedAt)
+        }
+      ),
       studentExtracurriculars: mergePreservingLocalRecords(
         prev.studentExtracurriculars,
         remoteData.studentExtracurriculars,
@@ -533,22 +543,34 @@ export default function App() {
           scoresClearedAt: effectiveClearedAt
         }
       ),
-      kokurikulerDimensions:
-        remoteData.kokurikulerDimensions && remoteData.kokurikulerDimensions.length > 0
-          ? remoteData.kokurikulerDimensions
-          : prev.kokurikulerDimensions,
-      kokurikulerThemes:
-        remoteData.kokurikulerThemes && remoteData.kokurikulerThemes.length > 0
-          ? remoteData.kokurikulerThemes
-          : prev.kokurikulerThemes,
-      kokurikulerGroups: (remoteData.kokurikulerGroups !== undefined
-        ? remoteData.kokurikulerGroups
-        : prev.kokurikulerGroups || []
-      ).filter((g) => g && g.id && !isEntityDeleted('kokurikulerGroups', g.id)),
-      kokurikulerActivities: (remoteData.kokurikulerActivities !== undefined
-        ? remoteData.kokurikulerActivities
-        : prev.kokurikulerActivities || []
-      ).filter((a) => a && a.id && !isEntityDeleted('kokurikulerActivities', a.id)),
+      kokurikulerDimensions: mergePreservingLocalRecords(
+        prev.kokurikulerDimensions || [],
+        remoteData.kokurikulerDimensions,
+        {
+          preserveLocalOnlyIf: (d) => Boolean(d.updatedAt)
+        }
+      ),
+      kokurikulerThemes: mergePreservingLocalRecords(
+        prev.kokurikulerThemes || [],
+        remoteData.kokurikulerThemes,
+        {
+          preserveLocalOnlyIf: (t) => Boolean(t.updatedAt)
+        }
+      ),
+      kokurikulerGroups: mergePreservingLocalRecords(
+        prev.kokurikulerGroups || [],
+        remoteData.kokurikulerGroups,
+        {
+          isDeleted: (id) => isEntityDeleted('kokurikulerGroups', id)
+        }
+      ),
+      kokurikulerActivities: mergePreservingLocalRecords(
+        prev.kokurikulerActivities || [],
+        remoteData.kokurikulerActivities,
+        {
+          isDeleted: (id) => isEntityDeleted('kokurikulerActivities', id)
+        }
+      ),
       kokurikulerScores: mergePreservingLocalRecords(
         prev.kokurikulerScores || [],
         remoteData.kokurikulerScores,
@@ -617,6 +639,8 @@ export default function App() {
           'attendance',
           'homeroomNotes',
           'studentExtracurriculars',
+          'kokurikulerGroups',
+          'kokurikulerActivities',
           'kokurikulerScores',
           'kokurikulerDescriptions'
         ]);
@@ -821,7 +845,18 @@ export default function App() {
           return;
         }
 
-        const fetchRes = await fetchFromFirestoreDetailed();
+        const localBeforeBoot = dbRef.current;
+        const hasLocalMasterData =
+          localBeforeBoot.students.length > 0 &&
+          localBeforeBoot.teachers.length > 0 &&
+          localBeforeBoot.classrooms.length > 0 &&
+          localBeforeBoot.subjects.length > 0 &&
+          localBeforeBoot.users.length > 0;
+
+        const fetchRes = await fetchFromFirestoreDetailed(false, {
+          appState: conn.appState,
+          hasLocalMasterData
+        });
         if (!isMounted) return;
 
         if (fetchRes.status === 'success' && fetchRes.data) {
@@ -856,6 +891,44 @@ export default function App() {
                 (isEntityDeleted('assessments', tp.id) || isEntityDeleted('learningObjectives', tp.id))
               ) {
                 deleteDocFromFirestore('assessments', tp.id).catch(() => {});
+              }
+            });
+            (remoteData.learningChapters || []).forEach((ch) => {
+              if (
+                ch &&
+                ch.id &&
+                (isEntityDeleted('summative_chapters', ch.id) || isEntityDeleted('learningChapters', ch.id))
+              ) {
+                deleteDocFromFirestore('summative_chapters', ch.id).catch(() => {});
+              }
+            });
+            (remoteData.summativePlans || []).forEach((pl) => {
+              if (
+                pl &&
+                pl.id &&
+                (isEntityDeleted('summative_plans', pl.id) || isEntityDeleted('summativePlans', pl.id))
+              ) {
+                deleteDocFromFirestore('summative_plans', pl.id).catch(() => {});
+              }
+            });
+            (remoteData.extracurriculars || []).forEach((ex) => {
+              if (ex && ex.id && isEntityDeleted('extracurriculars', ex.id)) {
+                deleteDocFromFirestore('extracurriculars', ex.id).catch(() => {});
+              }
+            });
+            (remoteData.studentExtracurriculars || []).forEach((se) => {
+              if (se && se.id && isEntityDeleted('student_extracurriculars', se.id)) {
+                deleteDocFromFirestore('student_extracurriculars', se.id).catch(() => {});
+              }
+            });
+            (remoteData.kokurikulerGroups || []).forEach((kg) => {
+              if (kg && kg.id && isEntityDeleted('kokurikulerGroups', kg.id)) {
+                deleteDocFromFirestore('kokurikuler_groups', kg.id).catch(() => {});
+              }
+            });
+            (remoteData.kokurikulerActivities || []).forEach((ka) => {
+              if (ka && ka.id && isEntityDeleted('kokurikulerActivities', ka.id)) {
+                deleteDocFromFirestore('kokurikuler_activities', ka.id).catch(() => {});
               }
             });
           }
@@ -1043,6 +1116,53 @@ export default function App() {
       remoteData.homeroomNotes,
       { scoresClearedAt: effectiveClearedAt }
     );
+    const pendingExtracurriculars =
+      remoteData.extracurriculars !== undefined
+        ? getUnsyncedLocalRecords(localDb.extracurriculars || [], remoteData.extracurriculars, {
+            isDeleted: (id) => isEntityDeleted('extracurriculars', id),
+            preserveLocalOnlyIf: (e) => Boolean(e.updatedAt)
+          })
+        : hasPendingMasterCollection('extracurriculars')
+        ? (localDb.extracurriculars || []).filter(
+            (e) => e && e.updatedAt && !isEntityDeleted('extracurriculars', e.id)
+          )
+        : [];
+    const pendingStudentExtracurriculars = getUnsyncedLocalRecords(
+      localDb.studentExtracurriculars || [],
+      remoteData.studentExtracurriculars,
+      {
+        isDeleted: (id) => isEntityDeleted('student_extracurriculars', id),
+        scoresClearedAt: effectiveClearedAt
+      }
+    );
+    const pendingKokDimensions =
+      remoteData.kokurikulerDimensions !== undefined
+        ? getUnsyncedLocalRecords(
+            localDb.kokurikulerDimensions || [],
+            remoteData.kokurikulerDimensions,
+            { preserveLocalOnlyIf: (d) => Boolean(d.updatedAt) }
+          )
+        : hasPendingMasterCollection('kokurikuler_dimensions')
+        ? (localDb.kokurikulerDimensions || []).filter((d) => d && Boolean(d.updatedAt))
+        : [];
+    const pendingKokThemes =
+      remoteData.kokurikulerThemes !== undefined
+        ? getUnsyncedLocalRecords(localDb.kokurikulerThemes || [], remoteData.kokurikulerThemes, {
+            preserveLocalOnlyIf: (t) => Boolean(t.updatedAt)
+          })
+        : hasPendingMasterCollection('kokurikuler_themes')
+        ? (localDb.kokurikulerThemes || []).filter((t) => t && Boolean(t.updatedAt))
+        : [];
+    const pendingKokGroups = getUnsyncedLocalRecords(
+      localDb.kokurikulerGroups || [],
+      remoteData.kokurikulerGroups,
+      { isDeleted: (id) => isEntityDeleted('kokurikulerGroups', id) }
+    );
+    const pendingKokActivities = getUnsyncedLocalRecords(
+      localDb.kokurikulerActivities || [],
+      remoteData.kokurikulerActivities,
+      { isDeleted: (id) => isEntityDeleted('kokurikulerActivities', id) }
+    );
     const pendingKokScores = getUnsyncedLocalRecords(
       localDb.kokurikulerScores || [],
       remoteData.kokurikulerScores,
@@ -1090,6 +1210,45 @@ export default function App() {
     if (pendingHomeroomNotes.length > 0) {
       const res = await saveBatchToFirestoreDirect('homeroom_notes', pendingHomeroomNotes);
       if (res.success) pushed += res.count || pendingHomeroomNotes.length;
+    }
+    if (pendingExtracurriculars.length > 0) {
+      const res = await saveBatchToFirestoreDirect('extracurriculars', pendingExtracurriculars);
+      if (res.success) {
+        pushed += res.count || pendingExtracurriculars.length;
+        clearPendingMasterCollection('extracurriculars');
+        bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+      }
+    }
+    if (pendingStudentExtracurriculars.length > 0) {
+      const res = await saveBatchToFirestoreDirect(
+        'student_extracurriculars',
+        pendingStudentExtracurriculars
+      );
+      if (res.success) pushed += res.count || pendingStudentExtracurriculars.length;
+    }
+    if (pendingKokDimensions.length > 0) {
+      const res = await saveBatchToFirestoreDirect('kokurikuler_dimensions', pendingKokDimensions);
+      if (res.success) {
+        pushed += res.count || pendingKokDimensions.length;
+        clearPendingMasterCollection('kokurikuler_dimensions');
+        bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+      }
+    }
+    if (pendingKokThemes.length > 0) {
+      const res = await saveBatchToFirestoreDirect('kokurikuler_themes', pendingKokThemes);
+      if (res.success) {
+        pushed += res.count || pendingKokThemes.length;
+        clearPendingMasterCollection('kokurikuler_themes');
+        bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+      }
+    }
+    if (pendingKokGroups.length > 0) {
+      const res = await saveBatchToFirestoreDirect('kokurikuler_groups', pendingKokGroups);
+      if (res.success) pushed += res.count || pendingKokGroups.length;
+    }
+    if (pendingKokActivities.length > 0) {
+      const res = await saveBatchToFirestoreDirect('kokurikuler_activities', pendingKokActivities);
+      if (res.success) pushed += res.count || pendingKokActivities.length;
     }
     if (pendingKokScores.length > 0) {
       const res = await saveKokurikulerScoresDirect(pendingKokScores);
@@ -1190,6 +1349,7 @@ export default function App() {
       false,
       { collection: 'schools', id: 'smpn1rangsang', data: updated }
     );
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Ubah Profil Sekolah', 'Memperbarui informasi identitas satuan pendidikan.');
   };
 
@@ -1228,6 +1388,7 @@ export default function App() {
 
       return syncUsersWithTeachers({ ...prev, teachers: newTeachers, classrooms: updatedClassrooms });
     }, false, { collection: 'teachers', id: teacher.id, data: teacher });
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Simpan Guru', `Menyimpan data guru: ${teacher.name}`);
   };
 
@@ -1287,6 +1448,7 @@ export default function App() {
 
     // Explicitly delete teacher from Cloud Firestore
     await deleteDocFromFirestore('teachers', teacherId);
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Hapus Guru & Hak Akses', `Menghapus guru ${teacherToDelete?.name || teacherId} dan seluruh akun hak akses terkait.`);
   };
 
@@ -1325,6 +1487,7 @@ export default function App() {
       }
       return { ...prev, students: newStudents };
     }, false, { collection: 'students', id: studentToSave.id, data: studentToSave });
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(
       currentUser,
       'Simpan Siswa',
@@ -1344,6 +1507,7 @@ export default function App() {
       scores: prev.scores.filter((sc) => sc.studentId !== studentId)
     }), true);
     await deleteDocFromFirestore('students', studentId);
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Hapus Siswa', `Menghapus data siswa ID: ${studentId}`);
   };
 
@@ -1356,7 +1520,11 @@ export default function App() {
       }),
       true
     );
-    saveBatchToFirestoreDirect('students', newStudents).catch(() => {});
+    saveBatchToFirestoreDirect('students', newStudents)
+      .then((res) => {
+        if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+      })
+      .catch(() => {});
     logActivity(currentUser, 'Impor Siswa Dapodik', `Berhasil mengimpor ${newStudents.length} siswa baru.`);
   };
 
@@ -1373,6 +1541,7 @@ export default function App() {
       }
       return { ...prev, classrooms: sortClassrooms(newCls) };
     }, false, { collection: 'classrooms', id: classroom.id, data: classroom });
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Simpan Rombel', `Menyimpan rombel: ${classroom.name}`);
   };
 
@@ -1383,6 +1552,7 @@ export default function App() {
       classrooms: prev.classrooms.filter((c) => c.id !== classroomId)
     }), true);
     await deleteDocFromFirestore('classrooms', classroomId);
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Hapus Rombel', `Menghapus rombel ID: ${classroomId}`);
   };
 
@@ -1399,6 +1569,7 @@ export default function App() {
       }
       return { ...prev, subjects: newSubs };
     }, false, { collection: 'subjects', id: subject.id, data: subject });
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Simpan Mapel', `Menyimpan mata pelajaran: ${subject.name}`);
   };
 
@@ -1409,13 +1580,18 @@ export default function App() {
       subjects: prev.subjects.filter((s) => s.id !== subjectId)
     }), true);
     await deleteDocFromFirestore('subjects', subjectId);
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Hapus Mapel', `Menghapus mapel ID: ${subjectId}`);
   };
 
   // Handlers for Curricula
   const handleSaveCurricula = (curricula: Curriculum[]) => {
     updateDbAndSave((prev) => ({ ...prev, curricula }), true);
-    saveBatchToFirestoreDirect('curricula', curricula).catch(() => {});
+    saveBatchToFirestoreDirect('curricula', curricula)
+      .then((res) => {
+        if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+      })
+      .catch(() => {});
     logActivity(currentUser, 'Ubah Kurikulum', 'Memperbarui konfigurasi bobot nilai & kriteria kurikulum.');
   };
 
@@ -1552,22 +1728,41 @@ export default function App() {
     return { success: true };
   };
 
-  // Handlers for Extracurriculars
+  // Handlers for Extracurriculars (Local-first + Delta Cloud Sync)
   const handleSaveExtracurricular = (ekskul: Extracurricular) => {
+    const stampedEkskul: Extracurricular = {
+      ...ekskul,
+      updatedAt: new Date().toISOString(),
+      updatedBy: currentUser?.name || ekskul.updatedBy
+    };
+    removeDeletedEntityId('extracurriculars', stampedEkskul.id);
     updateDbAndSave((prev) => {
-      const idx = prev.extracurriculars.findIndex((e) => e.id === ekskul.id);
-      let newEkskul = [...prev.extracurriculars];
+      const idx = prev.extracurriculars.findIndex((e) => e.id === stampedEkskul.id);
+      const newEkskul = [...prev.extracurriculars];
       if (idx >= 0) {
-        newEkskul[idx] = ekskul;
+        newEkskul[idx] = stampedEkskul;
       } else {
-        newEkskul.push(ekskul);
+        newEkskul.push(stampedEkskul);
       }
       return { ...prev, extracurriculars: newEkskul };
-    }, false, { collection: 'extracurriculars', id: ekskul.id, data: ekskul });
-    logActivity(currentUser, 'Simpan Ekskul', `Menyimpan kegiatan ekskul: ${ekskul.name}`);
+    }, true);
+    surgicalSync('extracurriculars', stampedEkskul.id, stampedEkskul)
+      .then((res) => {
+        if (res.success) {
+          clearPendingMasterCollection('extracurriculars');
+          bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        } else {
+          markPendingMasterCollection('extracurriculars');
+        }
+      })
+      .catch(() => {
+        markPendingMasterCollection('extracurriculars');
+      });
+    logActivity(currentUser, 'Simpan Ekskul', `Menyimpan kegiatan ekskul: ${stampedEkskul.name}`);
   };
 
   const handleDeleteExtracurricular = (id: string) => {
+    addDeletedEntityId('extracurriculars', id);
     updateDbAndSave(
       (prev) => ({
         ...prev,
@@ -1575,41 +1770,75 @@ export default function App() {
       }),
       true
     );
-    deleteDocFromFirestore('extracurriculars', id).catch(() => {});
+    deleteDocFromFirestore('extracurriculars', id)
+      .then((ok) => {
+        if (ok) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+      })
+      .catch(() => {});
     logActivity(currentUser, 'Hapus Ekskul', `Menghapus kegiatan ekskul ID: ${id}`);
   };
 
   const handleSaveStudentEkskul = (record: StudentExtracurricular) => {
-    removeDeletedEntityId('student_extracurriculars', record.id);
-    updateDbAndSave((prev) => {
-      const idx = prev.studentExtracurriculars.findIndex(
-        (se) =>
-          se.studentId === record.studentId &&
-          se.extracurricularId === record.extracurricularId &&
-          se.academicYear === record.academicYear &&
-          se.semester === record.semester
-      );
-      let list = [...prev.studentExtracurriculars];
-      if (idx >= 0) {
-        list[idx] = record;
-      } else {
-        list.push(record);
-      }
-      return { ...prev, studentExtracurriculars: list };
-    }, false, { collection: 'student_extracurriculars', id: record.id, data: record });
+    const stampedRecord: StudentExtracurricular = {
+      ...record,
+      updatedAt: new Date().toISOString(),
+      updatedBy: currentUser?.name || record.updatedBy
+    };
+    removeDeletedEntityId('student_extracurriculars', stampedRecord.id);
+    updateDbAndSave(
+      (prev) => {
+        const idx = prev.studentExtracurriculars.findIndex(
+          (se) =>
+            se.studentId === stampedRecord.studentId &&
+            se.extracurricularId === stampedRecord.extracurricularId &&
+            se.academicYear === stampedRecord.academicYear &&
+            se.semester === stampedRecord.semester
+        );
+        const list = [...prev.studentExtracurriculars];
+        if (idx >= 0) {
+          list[idx] = stampedRecord;
+        } else {
+          list.push(stampedRecord);
+        }
+        return { ...prev, studentExtracurriculars: list };
+      },
+      true
+    );
+    surgicalSync('student_extracurriculars', stampedRecord.id, stampedRecord).catch(() => {});
   };
 
   const handleSaveStudentEkskulBatch = (
     recordsToSave: StudentExtracurricular[],
     recordIdsToDelete: string[]
   ) => {
-    const deleteIdSet = new Set(recordIdsToDelete);
-    recordsToSave.forEach((rec) => {
+    const nowIso = new Date().toISOString();
+    const changedRecords = filterChangedRecords(recordsToSave, db.studentExtracurriculars).map(
+      (rec) => ({
+        ...rec,
+        updatedAt: nowIso,
+        updatedBy: currentUser?.name || rec.updatedBy
+      })
+    );
+    const existingIds = new Set(db.studentExtracurriculars.map((se) => se.id));
+    const uniqueDeleteIds = Array.from(
+      new Set(recordIdsToDelete.filter((id) => Boolean(id) && existingIds.has(id)))
+    );
+
+    if (changedRecords.length === 0 && uniqueDeleteIds.length === 0) {
+      return;
+    }
+
+    changedRecords.forEach((rec) => {
       removeDeletedEntityId('student_extracurriculars', rec.id);
     });
+    uniqueDeleteIds.forEach((id) => {
+      addDeletedEntityId('student_extracurriculars', id);
+    });
+
+    const deleteIdSet = new Set(uniqueDeleteIds);
     updateDbAndSave((prev) => {
       const list = prev.studentExtracurriculars.filter((se) => !deleteIdSet.has(se.id));
-      recordsToSave.forEach((rec) => {
+      changedRecords.forEach((rec) => {
         const idx = list.findIndex(
           (se) =>
             (rec.id && se.id === rec.id) ||
@@ -1623,17 +1852,48 @@ export default function App() {
         } else {
           list.push(rec);
         }
-        surgicalSync('student_extracurriculars', rec.id, rec).catch(() => {});
-      });
-      recordIdsToDelete.forEach((id) => {
-        deleteDocFromFirestore('student_extracurriculars', id).catch(() => {});
       });
       return { ...prev, studentExtracurriculars: list };
     }, true);
+
+    setLastSaveStatus({
+      success: false,
+      savedToServer: false,
+      status: 'SAVING',
+      message: `Menyimpan ${changedRecords.length} data ekstrakurikuler ke Cloud...`
+    });
+
+    Promise.all([
+      changedRecords.length > 0
+        ? saveBatchToFirestoreDirect('student_extracurriculars', changedRecords)
+        : Promise.resolve({
+            success: true,
+            savedToServer: true,
+            status: 'SAVED_SERVER' as const,
+            count: 0,
+            message: 'Penghapusan selesai.'
+          }),
+      uniqueDeleteIds.length > 0
+        ? deleteBatchFromFirestoreDirect('student_extracurriculars', uniqueDeleteIds)
+        : Promise.resolve(true)
+    ])
+      .then(([saveRes]) => {
+        setLastSaveStatus(saveRes);
+      })
+      .catch(() => {
+        setLastSaveStatus({
+          success: false,
+          savedToServer: false,
+          status: 'LOCAL_ONLY_QUOTA',
+          quotaExceeded: true,
+          message: 'Data ekstrakurikuler tersimpan lokal di browser; otomatis masuk ke Cloud saat kuota/koneksi pulih (~15.00 WIB).'
+        });
+      });
+
     logActivity(
       currentUser,
       'Simpan Ekskul Siswa',
-      `Menyimpan ${recordsToSave.length} peserta aktif & menghapus ${recordIdsToDelete.length} data non-peserta.`
+      `Menyimpan ${changedRecords.length} perubahan peserta aktif & menghapus ${uniqueDeleteIds.length} data non-peserta.`
     );
   };
 
@@ -1909,7 +2169,11 @@ export default function App() {
   const handleSaveDescriptionBank = (bank: SubjectDescriptionBank[]) => {
     const normalized = mergeDescriptionBankWithDefaults(bank);
     updateDbAndSave((prev) => ({ ...prev, descriptionBank: normalized }), true);
-    saveDescriptionBankDirect(normalized, currentUser?.name).catch(() => {});
+    saveDescriptionBankDirect(normalized, currentUser?.name)
+      .then((res) => {
+        if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+      })
+      .catch(() => {});
     logActivity(currentUser, 'Simpan Bank Deskripsi', 'Memperbarui bank deskripsi dan pola capaian TP otomatis.');
   };
 
@@ -1959,7 +2223,11 @@ export default function App() {
       return { ...prev, students: updatedStudents };
     }, true);
     if (promoted.length > 0) {
-      saveBatchToFirestoreDirect('students', promoted).catch(() => {});
+      saveBatchToFirestoreDirect('students', promoted)
+        .then((res) => {
+          if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        })
+        .catch(() => {});
     }
     logActivity(currentUser, 'Kenaikan Kelas Siswa', `Memindahkan ${studentIds.length} siswa ke rombel tujuan.`);
   };
@@ -1982,7 +2250,11 @@ export default function App() {
       return { ...prev, students: updatedStudents };
     }, true);
     if (graduated.length > 0) {
-      saveBatchToFirestoreDirect('students', graduated).catch(() => {});
+      saveBatchToFirestoreDirect('students', graduated)
+        .then((res) => {
+          if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        })
+        .catch(() => {});
     }
     logActivity(
       currentUser,
@@ -2015,6 +2287,7 @@ export default function App() {
     if (updatedSchoolForSync) {
       surgicalSync('schools', 'smpn1rangsang', updatedSchoolForSync).catch(() => {});
     }
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(
       currentUser,
       'Perubahan Manajemen Tahun Ajaran',
@@ -2070,6 +2343,7 @@ export default function App() {
       }
       return { ...prev, users: newUsers };
     }, false, { collection: 'users', id: user.id, data: user });
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Simpan Pengguna', `Menyimpan akun pengguna @${user.username}`);
   };
 
@@ -2092,6 +2366,7 @@ export default function App() {
       }),
       true
     );
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Hapus Pengguna', `Menghapus akun pengguna ID: ${userId}`);
   };
 
@@ -2112,6 +2387,7 @@ export default function App() {
       }
       return syncUsersWithTeachers({ ...synced, users: newUsers });
     }, false, { collection: 'users', id: user.id, data: { ...user, teacherId, classId } });
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     const cls = db.classrooms.find((c) => c.id === classId);
     logActivity(
       currentUser,
@@ -2131,7 +2407,11 @@ export default function App() {
       teachingAssignments: assignments
     }), true);
     if (changedAssignments.length > 0) {
-      saveBatchToFirestoreDirect('teaching_assignments', changedAssignments).catch(() => {});
+      saveBatchToFirestoreDirect('teaching_assignments', changedAssignments)
+        .then((res) => {
+          if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        })
+        .catch(() => {});
     }
     logActivity(
       currentUser,
@@ -2142,7 +2422,11 @@ export default function App() {
 
   const handleDeleteTeachingAssignment = (assignmentId: string) => {
     addDeletedEntityId('teaching_assignments', assignmentId);
-    deleteDocFromFirestore('teaching_assignments', assignmentId).catch(() => {});
+    deleteDocFromFirestore('teaching_assignments', assignmentId)
+      .then((ok) => {
+        if (ok) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+      })
+      .catch(() => {});
     updateDbAndSave((prev) => ({
       ...prev,
       teachingAssignments: (prev.teachingAssignments || []).filter((a) => a.id !== assignmentId)
@@ -2176,6 +2460,7 @@ export default function App() {
       false,
       updatedUser ? { collection: 'users', id: userId, data: updatedUser } : undefined
     );
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(
       currentUser,
       'Ubah Status Akun',
@@ -2205,6 +2490,7 @@ export default function App() {
       false,
       updatedUser ? { collection: 'users', id: userId, data: updatedUser } : undefined
     );
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Reset Password', `Mereset password untuk akun pengguna ID: ${userId}`);
   };
 
@@ -2861,7 +3147,11 @@ export default function App() {
       true
     );
     if (updatedCurricula.length > 0) {
-      saveBatchToFirestoreDirect('curricula', updatedCurricula).catch(() => {});
+      saveBatchToFirestoreDirect('curricula', updatedCurricula)
+        .then((res) => {
+          if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        })
+        .catch(() => {});
     }
   };
 
@@ -3140,6 +3430,7 @@ export default function App() {
       false,
       { collection: 'schools', id: 'smpn1rangsang', data: mergedSchool }
     );
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Ubah Pengaturan Periode', 'Memperbarui tahun pelajaran, semester, atau tanggal bagi rapor.');
   };
 
@@ -3154,43 +3445,81 @@ export default function App() {
   };
 
   // ============================================================================
-  // Handlers for Modul Kokurikuler (Verified Firebase Sync)
+  // Handlers for Modul Kokurikuler (Local-first + Auto-sync saat Cloud/kuota pulih)
   // ============================================================================
   const handleSaveKokurikulerGroup = async (
     group: KokurikulerGroup
-  ): Promise<{ success: boolean; error?: string }> => {
-    removeDeletedEntityId('kokurikulerGroups', group.id);
-    const syncRes = await surgicalSync('kokurikuler_groups', group.id, group);
-    if (!syncRes.success || syncRes.quotaExceeded) {
-      return {
-        success: false,
-        error:
-          syncRes.error ||
-          'Kuota harian Firebase tercapai. Data belum tersinkronisasi ke Cloud Firestore.'
-      };
-    }
+  ): Promise<{
+    success: boolean;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    quotaExceeded?: boolean;
+    message?: string;
+    error?: string;
+  }> => {
+    const stampedGroup: KokurikulerGroup = {
+      ...group,
+      updatedAt: new Date().toISOString()
+    };
+    removeDeletedEntityId('kokurikulerGroups', stampedGroup.id);
     updateDbAndSave(
       (prev) => {
         const list = [...(prev.kokurikulerGroups || [])];
-        const idx = list.findIndex((g) => g.id === group.id);
-        if (idx >= 0) list[idx] = group;
-        else list.push(group);
+        const idx = list.findIndex((g) => g.id === stampedGroup.id);
+        if (idx >= 0) list[idx] = stampedGroup;
+        else list.push(stampedGroup);
         return { ...prev, kokurikulerGroups: list };
       },
       true
     );
-    logActivity(currentUser, 'Simpan Kelompok Kokurikuler', `Menyimpan kelompok kokurikuler: ${group.name} (${group.code})`);
-    return { success: true };
+    logActivity(
+      currentUser,
+      'Simpan Kelompok Kokurikuler',
+      `Menyimpan kelompok kokurikuler: ${stampedGroup.name} (${stampedGroup.code})`
+    );
+
+    const syncRes = await surgicalSync('kokurikuler_groups', stampedGroup.id, stampedGroup);
+    if (syncRes.success) {
+      setLastSaveStatus({
+        success: true,
+        savedToServer: true,
+        status: 'SAVED_SERVER',
+        count: 1,
+        message: `Kelompok "${stampedGroup.name}" tersimpan di server Cloud.`,
+        timestamp: new Date().toISOString()
+      });
+      return { success: true, savedToServer: true };
+    }
+
+    const localMsg =
+      'Kelompok kokurikuler tersimpan aman di penyimpanan lokal browser dan akan otomatis disinkronkan ke Cloud saat koneksi/kuota pulih (~15.00 WIB).';
+    setLastSaveStatus({
+      success: false,
+      savedToServer: false,
+      status: syncRes.quotaExceeded ? 'LOCAL_ONLY_QUOTA' : 'FAILED_SERVER',
+      quotaExceeded: syncRes.quotaExceeded,
+      message: localMsg,
+      error: syncRes.error
+    });
+    return {
+      success: true,
+      savedToServer: false,
+      savedLocally: true,
+      quotaExceeded: syncRes.quotaExceeded,
+      message: localMsg
+    };
   };
 
   const handleDeleteKokurikulerGroup = async (
     groupId: string
-  ): Promise<{ success: boolean; error?: string }> => {
+  ): Promise<{
+    success: boolean;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    message?: string;
+    error?: string;
+  }> => {
     addDeletedEntityId('kokurikulerGroups', groupId);
-    const deleted = await deleteDocFromFirestore('kokurikuler_groups', groupId);
-    if (!deleted) {
-      return { success: false, error: 'Gagal menghapus kelompok kokurikuler dari Firebase Firestore.' };
-    }
     updateDbAndSave(
       (prev) => ({
         ...prev,
@@ -3199,44 +3528,86 @@ export default function App() {
       true
     );
     logActivity(currentUser, 'Hapus Kelompok Kokurikuler', `Menghapus kelompok kokurikuler ID: ${groupId}`);
-    return { success: true };
+    const deleted = await deleteDocFromFirestore('kokurikuler_groups', groupId);
+    return {
+      success: true,
+      savedToServer: deleted,
+      savedLocally: !deleted,
+      message: deleted
+        ? undefined
+        : 'Kelompok dihapus di penyimpanan lokal dan ditandai untuk dihapus di Cloud saat koneksi/kuota pulih.'
+    };
   };
 
   const handleSaveKokurikulerActivity = async (
     activity: KokurikulerActivity
-  ): Promise<{ success: boolean; error?: string }> => {
-    removeDeletedEntityId('kokurikulerActivities', activity.id);
-    const syncRes = await surgicalSync('kokurikuler_activities', activity.id, activity);
-    if (!syncRes.success || syncRes.quotaExceeded) {
-      return {
-        success: false,
-        error:
-          syncRes.error ||
-          'Kuota harian Firebase tercapai. Data kegiatan belum tersimpan ke Cloud Firestore.'
-      };
-    }
+  ): Promise<{
+    success: boolean;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    quotaExceeded?: boolean;
+    message?: string;
+    error?: string;
+  }> => {
+    const stampedActivity: KokurikulerActivity = {
+      ...activity,
+      updatedAt: new Date().toISOString()
+    };
+    removeDeletedEntityId('kokurikulerActivities', stampedActivity.id);
     updateDbAndSave(
       (prev) => {
         const list = [...(prev.kokurikulerActivities || [])];
-        const idx = list.findIndex((a) => a.id === activity.id);
-        if (idx >= 0) list[idx] = activity;
-        else list.push(activity);
+        const idx = list.findIndex((a) => a.id === stampedActivity.id);
+        if (idx >= 0) list[idx] = stampedActivity;
+        else list.push(stampedActivity);
         return { ...prev, kokurikulerActivities: list };
       },
       true
     );
-    logActivity(currentUser, 'Simpan Kegiatan Kokurikuler', `Menyimpan kegiatan kokurikuler: ${activity.name}`);
-    return { success: true };
+    logActivity(currentUser, 'Simpan Kegiatan Kokurikuler', `Menyimpan kegiatan kokurikuler: ${stampedActivity.name}`);
+
+    const syncRes = await surgicalSync('kokurikuler_activities', stampedActivity.id, stampedActivity);
+    if (syncRes.success) {
+      setLastSaveStatus({
+        success: true,
+        savedToServer: true,
+        status: 'SAVED_SERVER',
+        count: 1,
+        message: `Kegiatan "${stampedActivity.name}" tersimpan di server Cloud.`,
+        timestamp: new Date().toISOString()
+      });
+      return { success: true, savedToServer: true };
+    }
+
+    const localMsg =
+      'Kegiatan kokurikuler tersimpan aman di penyimpanan lokal browser dan akan otomatis disinkronkan ke Cloud saat koneksi/kuota pulih (~15.00 WIB).';
+    setLastSaveStatus({
+      success: false,
+      savedToServer: false,
+      status: syncRes.quotaExceeded ? 'LOCAL_ONLY_QUOTA' : 'FAILED_SERVER',
+      quotaExceeded: syncRes.quotaExceeded,
+      message: localMsg,
+      error: syncRes.error
+    });
+    return {
+      success: true,
+      savedToServer: false,
+      savedLocally: true,
+      quotaExceeded: syncRes.quotaExceeded,
+      message: localMsg
+    };
   };
 
   const handleDeleteKokurikulerActivity = async (
     activityId: string
-  ): Promise<{ success: boolean; error?: string }> => {
+  ): Promise<{
+    success: boolean;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    message?: string;
+    error?: string;
+  }> => {
     addDeletedEntityId('kokurikulerActivities', activityId);
-    const deleted = await deleteDocFromFirestore('kokurikuler_activities', activityId);
-    if (!deleted) {
-      return { success: false, error: 'Gagal menghapus kegiatan kokurikuler dari Firebase Firestore.' };
-    }
     updateDbAndSave(
       (prev) => ({
         ...prev,
@@ -3245,62 +3616,108 @@ export default function App() {
       true
     );
     logActivity(currentUser, 'Hapus Kegiatan Kokurikuler', `Menghapus kegiatan kokurikuler ID: ${activityId}`);
-    return { success: true };
+    const deleted = await deleteDocFromFirestore('kokurikuler_activities', activityId);
+    return {
+      success: true,
+      savedToServer: deleted,
+      savedLocally: !deleted,
+      message: deleted
+        ? undefined
+        : 'Kegiatan dihapus di penyimpanan lokal dan ditandai untuk dihapus di Cloud saat koneksi/kuota pulih.'
+    };
   };
 
   const handleSaveKokurikulerDimensions = async (
     dims: KokurikulerDimensionMaster[]
-  ): Promise<{ success: boolean; error?: string }> => {
-    for (const d of dims) {
-      const res = await surgicalSync('kokurikuler_dimensions', d.id, d);
-      if (!res.success || res.quotaExceeded) {
-        return {
-          success: false,
-          error: res.error || 'Gagal menyimpan referensi dimensi Profil Lulusan ke Firebase.'
-        };
-      }
+  ): Promise<{
+    success: boolean;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    quotaExceeded?: boolean;
+    message?: string;
+    error?: string;
+  }> => {
+    const nowIso = new Date().toISOString();
+    const stampedDims = dims.map((d) => ({ ...d, updatedAt: nowIso }));
+    updateDbAndSave((prev) => ({ ...prev, kokurikulerDimensions: stampedDims }), true);
+    logActivity(currentUser, 'Simpan Referensi Dimensi Kokurikuler', `Memperbarui status master ${stampedDims.length} dimensi Profil Lulusan.`);
+
+    const res = await saveBatchToFirestoreDirect('kokurikuler_dimensions', stampedDims);
+    if (res.success) {
+      clearPendingMasterCollection('kokurikuler_dimensions');
+      bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+      return { success: true, savedToServer: true };
     }
-    updateDbAndSave((prev) => ({ ...prev, kokurikulerDimensions: dims }), true);
-    logActivity(currentUser, 'Simpan Referensi Dimensi Kokurikuler', `Memperbarui status master ${dims.length} dimensi Profil Lulusan.`);
-    return { success: true };
+
+    markPendingMasterCollection('kokurikuler_dimensions');
+    return {
+      success: true,
+      savedToServer: false,
+      savedLocally: true,
+      quotaExceeded: res.quotaExceeded,
+      message:
+        'Referensi dimensi tersimpan di penyimpanan lokal browser dan akan disinkronkan ke Cloud saat koneksi/kuota pulih (~15.00 WIB).'
+    };
   };
 
   const handleSaveKokurikulerThemes = async (
     themes: KokurikulerThemeMaster[]
-  ): Promise<{ success: boolean; error?: string }> => {
-    for (const t of themes) {
-      const res = await surgicalSync('kokurikuler_themes', t.id, t);
-      if (!res.success || res.quotaExceeded) {
-        return {
-          success: false,
-          error: res.error || 'Gagal menyimpan referensi tema kokurikuler ke Firebase.'
-        };
-      }
+  ): Promise<{
+    success: boolean;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    quotaExceeded?: boolean;
+    message?: string;
+    error?: string;
+  }> => {
+    const nowIso = new Date().toISOString();
+    const stampedThemes = themes.map((t) => ({ ...t, updatedAt: nowIso }));
+    updateDbAndSave((prev) => ({ ...prev, kokurikulerThemes: stampedThemes }), true);
+    logActivity(currentUser, 'Simpan Tema Kokurikuler', `Memperbarui ${stampedThemes.length} tema kegiatan kokurikuler.`);
+
+    const res = await saveBatchToFirestoreDirect('kokurikuler_themes', stampedThemes);
+    if (res.success) {
+      clearPendingMasterCollection('kokurikuler_themes');
+      bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+      return { success: true, savedToServer: true };
     }
-    updateDbAndSave((prev) => ({ ...prev, kokurikulerThemes: themes }), true);
-    logActivity(currentUser, 'Simpan Tema Kokurikuler', `Memperbarui ${themes.length} tema kegiatan kokurikuler.`);
-    return { success: true };
+
+    markPendingMasterCollection('kokurikuler_themes');
+    return {
+      success: true,
+      savedToServer: false,
+      savedLocally: true,
+      quotaExceeded: res.quotaExceeded,
+      message:
+        'Daftar tema tersimpan di penyimpanan lokal browser dan akan disinkronkan ke Cloud saat koneksi/kuota pulih (~15.00 WIB).'
+    };
   };
 
   const handleSaveKokurikulerScores = async (
     newScores: KokurikulerScore[]
-  ): Promise<{ success: boolean; count: number; error?: string }> => {
+  ): Promise<{
+    success: boolean;
+    count: number;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    quotaExceeded?: boolean;
+    message?: string;
+    error?: string;
+  }> => {
     const changedScores = filterChangedRecords(newScores, db.kokurikulerScores);
     if (changedScores.length === 0) {
-      return { success: true, count: 0 };
+      return { success: true, count: 0, savedToServer: true };
     }
-    const res = await saveKokurikulerScoresDirect(changedScores);
-    if (!res.success) {
-      return {
-        success: false,
-        count: 0,
-        error: res.error || 'Gagal menyimpan capaian kokurikuler ke Firebase Firestore.'
-      };
-    }
+    const nowIso = new Date().toISOString();
+    const stampedScores = changedScores.map((sc) => ({
+      ...sc,
+      updatedAt: nowIso
+    }));
+
     updateDbAndSave(
       (prev) => {
         const map = new Map((prev.kokurikulerScores || []).map((s) => [s.id, s]));
-        changedScores.forEach((sc) => map.set(sc.id, sc));
+        stampedScores.forEach((sc) => map.set(sc.id, sc));
         return { ...prev, kokurikulerScores: Array.from(map.values()) };
       },
       true
@@ -3308,30 +3725,73 @@ export default function App() {
     logActivity(
       currentUser,
       'Simpan Nilai Kokurikuler',
-      `Menyimpan ${changedScores.length} perubahan capaian subdimensi kokurikuler ke Firebase.`
+      `Menyimpan ${stampedScores.length} perubahan capaian subdimensi kokurikuler.`
     );
-    return { success: true, count: res.count };
+
+    setLastSaveStatus({
+      success: false,
+      savedToServer: false,
+      status: 'SAVING',
+      message: `Menyimpan ${stampedScores.length} capaian kokurikuler ke Cloud...`
+    });
+
+    const res = await saveKokurikulerScoresDirect(stampedScores);
+    if (res.success) {
+      setLastSaveStatus({
+        success: true,
+        savedToServer: true,
+        status: 'SAVED_SERVER',
+        count: res.count,
+        message: `${res.count} capaian kokurikuler berhasil tersimpan di server Cloud.`,
+        timestamp: new Date().toISOString()
+      });
+      return { success: true, count: res.count, savedToServer: true };
+    }
+
+    const localMsg = `${stampedScores.length} capaian kokurikuler tersimpan aman di penyimpanan lokal browser dan akan otomatis disinkronkan ke Cloud saat koneksi/kuota pulih (~15.00 WIB).`;
+    setLastSaveStatus({
+      success: false,
+      savedToServer: false,
+      status: res.quotaExceeded ? 'LOCAL_ONLY_QUOTA' : 'FAILED_SERVER',
+      quotaExceeded: res.quotaExceeded,
+      message: localMsg,
+      error: res.error
+    });
+    return {
+      success: true,
+      count: stampedScores.length,
+      savedToServer: false,
+      savedLocally: true,
+      quotaExceeded: res.quotaExceeded,
+      message: localMsg
+    };
   };
 
   const handleSaveKokurikulerDescriptions = async (
     newDescs: KokurikulerDescription[]
-  ): Promise<{ success: boolean; count: number; error?: string }> => {
+  ): Promise<{
+    success: boolean;
+    count: number;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    quotaExceeded?: boolean;
+    message?: string;
+    error?: string;
+  }> => {
     const changedDescs = filterChangedRecords(newDescs, db.kokurikulerDescriptions);
     if (changedDescs.length === 0) {
-      return { success: true, count: 0 };
+      return { success: true, count: 0, savedToServer: true };
     }
-    const res = await saveKokurikulerDescriptionsDirect(changedDescs);
-    if (!res.success) {
-      return {
-        success: false,
-        count: 0,
-        error: res.error || 'Gagal menyimpan deskripsi kokurikuler ke Firebase Firestore.'
-      };
-    }
+    const nowIso = new Date().toISOString();
+    const stampedDescs = changedDescs.map((d) => ({
+      ...d,
+      updatedAt: nowIso
+    }));
+
     updateDbAndSave(
       (prev) => {
         const map = new Map((prev.kokurikulerDescriptions || []).map((d) => [d.id, d]));
-        changedDescs.forEach((d) => map.set(d.id, d));
+        stampedDescs.forEach((d) => map.set(d.id, d));
         return { ...prev, kokurikulerDescriptions: Array.from(map.values()) };
       },
       true
@@ -3339,9 +3799,46 @@ export default function App() {
     logActivity(
       currentUser,
       'Simpan Deskripsi Kokurikuler',
-      `Menyimpan ${changedDescs.length} perubahan deskripsi rapor kokurikuler ke Firebase.`
+      `Menyimpan ${stampedDescs.length} perubahan deskripsi rapor kokurikuler.`
     );
-    return { success: true, count: res.count };
+
+    setLastSaveStatus({
+      success: false,
+      savedToServer: false,
+      status: 'SAVING',
+      message: `Menyimpan ${stampedDescs.length} deskripsi kokurikuler ke Cloud...`
+    });
+
+    const res = await saveKokurikulerDescriptionsDirect(stampedDescs);
+    if (res.success) {
+      setLastSaveStatus({
+        success: true,
+        savedToServer: true,
+        status: 'SAVED_SERVER',
+        count: res.count,
+        message: `${res.count} deskripsi kokurikuler berhasil tersimpan di server Cloud.`,
+        timestamp: new Date().toISOString()
+      });
+      return { success: true, count: res.count, savedToServer: true };
+    }
+
+    const localMsg = `${stampedDescs.length} deskripsi kokurikuler tersimpan aman di penyimpanan lokal browser dan akan otomatis disinkronkan ke Cloud saat koneksi/kuota pulih (~15.00 WIB).`;
+    setLastSaveStatus({
+      success: false,
+      savedToServer: false,
+      status: res.quotaExceeded ? 'LOCAL_ONLY_QUOTA' : 'FAILED_SERVER',
+      quotaExceeded: res.quotaExceeded,
+      message: localMsg,
+      error: res.error
+    });
+    return {
+      success: true,
+      count: stampedDescs.length,
+      savedToServer: false,
+      savedLocally: true,
+      quotaExceeded: res.quotaExceeded,
+      message: localMsg
+    };
   };
 
   // If user is not authenticated or not logged in, show official Login View

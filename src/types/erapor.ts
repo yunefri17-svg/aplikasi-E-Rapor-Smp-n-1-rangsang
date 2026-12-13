@@ -393,6 +393,8 @@ export interface Extracurricular {
   coachName: string;
   dayAndTime: string;
   description: string;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface StudentExtracurricular {
@@ -404,6 +406,8 @@ export interface StudentExtracurricular {
   semester: 'Ganjil' | 'Genap';
   predicate: 'Sangat Baik' | 'Baik' | 'Cukup' | 'Kurang';
   description: string;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface HomeroomNote {
@@ -644,6 +648,7 @@ export interface KokurikulerThemeMaster {
   name: string;
   description?: string;
   isActive: boolean;
+  updatedAt?: string;
 }
 
 export interface KokurikulerGroup {

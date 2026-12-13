@@ -105,6 +105,7 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
   const [connectionResult, setConnectionResult] = useState<{
     tested: boolean;
     success: boolean;
+    quotaExceeded?: boolean;
     message: string;
     latencyMs?: number;
   }>({
@@ -151,6 +152,7 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
     setConnectionResult({
       tested: true,
       success: res.success,
+      quotaExceeded: Boolean(res.quotaExceeded || res.readQuotaExceeded),
       message: res.message,
       latencyMs: res.latencyMs
     });
@@ -373,7 +375,9 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
                     ? 'Memeriksa...'
                     : connectionResult.success
                     ? 'Terhubung & Aktif'
-                    : 'Penyimpanan Lokal Aktif'}
+                    : connectionResult.quotaExceeded
+                    ? 'Mode Lokal (Kuota Harian Tercapai)'
+                    : 'Mode Lokal (Server Belum Merespons)'}
                 </span>
               </div>
               <p className="text-xs text-indigo-200/80 mt-0.5 font-medium">

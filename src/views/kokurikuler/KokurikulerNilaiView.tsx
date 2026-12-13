@@ -65,10 +65,26 @@ interface KokurikulerNilaiViewProps {
   descriptions: KokurikulerDescription[];
   onSaveScores: (
     scores: KokurikulerScore[]
-  ) => Promise<{ success: boolean; count: number; error?: string }>;
+  ) => Promise<{
+    success: boolean;
+    count: number;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    quotaExceeded?: boolean;
+    message?: string;
+    error?: string;
+  }>;
   onSaveDescriptions: (
     descriptions: KokurikulerDescription[]
-  ) => Promise<{ success: boolean; count: number; error?: string }>;
+  ) => Promise<{
+    success: boolean;
+    count: number;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    quotaExceeded?: boolean;
+    message?: string;
+    error?: string;
+  }>;
 }
 
 const ACHIEVEMENT_LEVELS: KokurikulerAchievementLevel[] = ['Berkembang', 'Cakap', 'Mahir'];
@@ -289,7 +305,7 @@ export const KokurikulerNilaiView: React.FC<KokurikulerNilaiViewProps> = ({
     setDraftScores((prev) => ({ ...prev, ...updates }));
     setFeedback({
       type: 'success',
-      message: `Capaian "${bulkLevel}" diterapkan sementara ke ${groupStudents.length} siswa pada subdimensi terpilih. Silakan tinjau tiap siswa lalu klik "Simpan Data" untuk menyimpan ke Firebase.`
+      message: `Capaian "${bulkLevel}" diterapkan sementara ke ${groupStudents.length} siswa pada subdimensi terpilih. Silakan tinjau tiap siswa lalu klik "Simpan Data".`
     });
   };
 
@@ -354,14 +370,17 @@ export const KokurikulerNilaiView: React.FC<KokurikulerNilaiViewProps> = ({
       setDraftScores({});
       setFeedback({
         type: 'success',
-        message: `${result.count} capaian subdimensi kokurikuler berhasil disimpan dan diverifikasi di Cloud Firebase.`
+        message: result.savedLocally
+          ? result.message ||
+            `${result.count} capaian subdimensi kokurikuler tersimpan aman di penyimpanan lokal browser dan akan otomatis disinkronkan ke Cloud saat kuota/koneksi pulih (~15.00 WIB).`
+          : `${result.count} capaian subdimensi kokurikuler berhasil disimpan dan diverifikasi di Cloud Firebase.`
       });
     } else {
       setFeedback({
         type: 'error',
         message:
           result.error ||
-          'Penyimpanan ke Firebase gagal! Perubahan tetap ada di draf agar Anda dapat mencoba ulang.'
+          'Penyimpanan gagal! Perubahan tetap ada di draf agar Anda dapat mencoba ulang.'
       });
     }
   };
@@ -466,13 +485,15 @@ export const KokurikulerNilaiView: React.FC<KokurikulerNilaiViewProps> = ({
       const skippedConflictCount = importParseResult.validEntries.length - entriesToCommit.length;
       setFeedback({
         type: 'success',
-        message: `Import selesai & tersimpan ke Firebase: ${res.count} capaian disimpan, ${importParseResult.skippedEmptyCount} sel kosong dilewati (tidak dipaksa angka 1), ${skippedConflictCount} nilai lama dipertahankan.`
+        message: res.savedLocally
+          ? `Import selesai & tersimpan aman di penyimpanan lokal browser: ${res.count} capaian disimpan (otomatis disinkronkan ke Cloud saat koneksi/kuota pulih ~15.00 WIB), ${importParseResult.skippedEmptyCount} sel kosong dilewati, ${skippedConflictCount} nilai lama dipertahankan.`
+          : `Import selesai & tersimpan ke Firebase: ${res.count} capaian disimpan, ${importParseResult.skippedEmptyCount} sel kosong dilewati (tidak dipaksa angka 1), ${skippedConflictCount} nilai lama dipertahankan.`
       });
       setImportParseResult(null);
     } else {
       setFeedback({
         type: 'error',
-        message: res.error || 'Import ke Firebase gagal.'
+        message: res.error || 'Import gagal disimpan.'
       });
     }
   };
@@ -631,12 +652,15 @@ export const KokurikulerNilaiView: React.FC<KokurikulerNilaiViewProps> = ({
       setDraftDescriptions({});
       setFeedback({
         type: 'success',
-        message: `${res.count} deskripsi capaian kokurikuler berhasil disimpan ke Cloud Firebase.`
+        message: res.savedLocally
+          ? res.message ||
+            `${res.count} deskripsi capaian kokurikuler tersimpan aman di penyimpanan lokal browser dan akan otomatis disinkronkan ke Cloud saat koneksi/kuota pulih (~15.00 WIB).`
+          : `${res.count} deskripsi capaian kokurikuler berhasil disimpan ke Cloud Firebase.`
       });
     } else {
       setFeedback({
         type: 'error',
-        message: res.error || 'Gagal menyimpan deskripsi ke Firebase.'
+        message: res.error || 'Gagal menyimpan deskripsi.'
       });
     }
   };
@@ -910,7 +934,7 @@ export const KokurikulerNilaiView: React.FC<KokurikulerNilaiViewProps> = ({
                 >
                   <Save className="w-4 h-4" />
                   {isSavingScores
-                    ? 'Menyimpan ke Firebase...'
+                    ? 'Menyimpan data...'
                     : `Simpan Data${pendingScoreCount > 0 ? ` (${pendingScoreCount} perubahan)` : ''}`}
                 </button>
               )}

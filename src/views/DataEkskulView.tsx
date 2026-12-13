@@ -10,6 +10,7 @@ import { Activity, Plus, Edit, Trash2, X, Check, Save, Info } from 'lucide-react
 import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortStudentsAlphabetically } from '../utils/studentSort';
+import { isQuotaExhaustedNow } from '../services/firebaseSync';
 
 interface DataEkskulViewProps {
   extracurriculars: Extracurricular[];
@@ -203,9 +204,18 @@ export const DataEkskulView: React.FC<DataEkskulViewProps> = ({
   const handleSaveMaster = (e: React.FormEvent) => {
     e.preventDefault();
     if (editingEkskul) {
+      const savedName = editingEkskul.name;
       onSaveExtracurricular(editingEkskul);
       setIsModalOpen(false);
       setEditingEkskul(null);
+      const isLocalOnly =
+        isQuotaExhaustedNow() || (typeof navigator !== 'undefined' && !navigator.onLine);
+      setSaveToast(
+        isLocalOnly
+          ? `Kegiatan "${savedName}" disimpan di browser & akan otomatis masuk ke Cloud saat kuota/koneksi pulih (~15.00 WIB).`
+          : `Kegiatan "${savedName}" berhasil disimpan.`
+      );
+      setTimeout(() => setSaveToast(null), 5000);
     }
   };
 
@@ -261,10 +271,14 @@ export const DataEkskulView: React.FC<DataEkskulViewProps> = ({
 
     const activeEkskulName =
       extracurriculars.find((e) => e.id === selectedEkskul)?.name || 'Ekstrakurikuler';
+    const isLocalOnly =
+      isQuotaExhaustedNow() || (typeof navigator !== 'undefined' && !navigator.onLine);
     setSaveToast(
-      `Tersimpan untuk ${activeEkskulName}: ${toSave.length} siswa mengikuti (${classStudents.length - toSave.length} siswa tidak mengikuti).`
+      isLocalOnly
+        ? `Tersimpan di penyimpanan lokal untuk ${activeEkskulName} (${toSave.length} mengikuti). Otomatis masuk ke Cloud saat kuota/koneksi pulih (~15.00 WIB).`
+        : `Tersimpan untuk ${activeEkskulName}: ${toSave.length} siswa mengikuti (${classStudents.length - toSave.length} siswa tidak mengikuti).`
     );
-    setTimeout(() => setSaveToast(null), 4000);
+    setTimeout(() => setSaveToast(null), 5000);
   };
 
   return (

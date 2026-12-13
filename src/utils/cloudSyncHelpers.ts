@@ -358,3 +358,70 @@ export function filterChangedRecords<T extends Record<string, any>>(
   });
 }
 
+export const DEFAULT_MASTER_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+export interface MasterSyncDecisionInput {
+  forceRead: boolean;
+  hasLocalMasterData: boolean;
+  remoteMasterUpdatedAt?: string | null;
+  seenMasterUpdatedAt?: string | null;
+  lastMasterSyncedAtMs?: number | null;
+  nowMs?: number;
+  cacheTtlMs?: number;
+}
+
+export interface MasterSyncDecisionResult {
+  skipMasterFetch: boolean;
+  reason:
+    | 'force_read'
+    | 'missing_local_master'
+    | 'master_unchanged'
+    | 'master_changed_remotely'
+    | 'recent_local_master_cache'
+    | 'cache_expired';
+}
+
+/**
+ * Decides whether static/master Firestore collections (students, teachers, classrooms,
+ * subjects, curricula, users, teaching_assignments, extracurriculars, kokurikuler master,
+ * description_bank) can safely be reused from localStorage on boot, saving ~550+ reads
+ * per teacher session while still refreshing immediately whenever an admin edits master data.
+ */
+export function getMasterSyncDecision(input: MasterSyncDecisionInput): MasterSyncDecisionResult {
+  const {
+    forceRead,
+    hasLocalMasterData,
+    remoteMasterUpdatedAt,
+    seenMasterUpdatedAt,
+    lastMasterSyncedAtMs,
+    nowMs = Date.now(),
+    cacheTtlMs = DEFAULT_MASTER_CACHE_TTL_MS
+  } = input;
+
+  if (forceRead) {
+    return { skipMasterFetch: false, reason: 'force_read' };
+  }
+  if (!hasLocalMasterData) {
+    return { skipMasterFetch: false, reason: 'missing_local_master' };
+  }
+
+  const remoteVer = remoteMasterUpdatedAt ? String(remoteMasterUpdatedAt).trim() : '';
+  const seenVer = seenMasterUpdatedAt ? String(seenMasterUpdatedAt).trim() : '';
+  if (remoteVer) {
+    if (seenVer && seenVer === remoteVer) {
+      return { skipMasterFetch: true, reason: 'master_unchanged' };
+    }
+    return { skipMasterFetch: false, reason: 'master_changed_remotely' };
+  }
+
+  if (
+    typeof lastMasterSyncedAtMs === 'number' &&
+    Number.isFinite(lastMasterSyncedAtMs) &&
+    lastMasterSyncedAtMs > 0 &&
+    nowMs - lastMasterSyncedAtMs < cacheTtlMs
+  ) {
+    return { skipMasterFetch: true, reason: 'recent_local_master_cache' };
+  }
+
+  return { skipMasterFetch: false, reason: 'cache_expired' };
+}

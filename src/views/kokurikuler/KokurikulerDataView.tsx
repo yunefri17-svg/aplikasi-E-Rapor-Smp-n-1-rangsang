@@ -61,12 +61,52 @@ interface KokurikulerDataViewProps {
   activities: KokurikulerActivity[];
   scores: KokurikulerScore[];
   descriptions: KokurikulerDescription[];
-  onSaveGroup: (group: KokurikulerGroup) => Promise<{ success: boolean; error?: string }>;
-  onDeleteGroup: (groupId: string) => Promise<{ success: boolean; error?: string }>;
-  onSaveActivity: (activity: KokurikulerActivity) => Promise<{ success: boolean; error?: string }>;
-  onDeleteActivity: (activityId: string) => Promise<{ success: boolean; error?: string }>;
-  onSaveDimensions: (dims: KokurikulerDimensionMaster[]) => Promise<{ success: boolean; error?: string }>;
-  onSaveThemes: (themes: KokurikulerThemeMaster[]) => Promise<{ success: boolean; error?: string }>;
+  onSaveGroup: (group: KokurikulerGroup) => Promise<{
+    success: boolean;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    quotaExceeded?: boolean;
+    message?: string;
+    error?: string;
+  }>;
+  onDeleteGroup: (groupId: string) => Promise<{
+    success: boolean;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    message?: string;
+    error?: string;
+  }>;
+  onSaveActivity: (activity: KokurikulerActivity) => Promise<{
+    success: boolean;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    quotaExceeded?: boolean;
+    message?: string;
+    error?: string;
+  }>;
+  onDeleteActivity: (activityId: string) => Promise<{
+    success: boolean;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    message?: string;
+    error?: string;
+  }>;
+  onSaveDimensions: (dims: KokurikulerDimensionMaster[]) => Promise<{
+    success: boolean;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    quotaExceeded?: boolean;
+    message?: string;
+    error?: string;
+  }>;
+  onSaveThemes: (themes: KokurikulerThemeMaster[]) => Promise<{
+    success: boolean;
+    savedToServer?: boolean;
+    savedLocally?: boolean;
+    quotaExceeded?: boolean;
+    message?: string;
+    error?: string;
+  }>;
 }
 
 export const KokurikulerDataView: React.FC<KokurikulerDataViewProps> = ({
@@ -296,12 +336,14 @@ export const KokurikulerDataView: React.FC<KokurikulerDataViewProps> = ({
       setIsGroupModalOpen(false);
       setFeedback({
         type: 'success',
-        message: `Kelompok "${payload.name}" (${payload.studentIds.length} siswa) berhasil disimpan ke Firebase.`
+        message: res.savedLocally
+          ? `Kelompok "${payload.name}" (${payload.studentIds.length} siswa) disimpan di penyimpanan lokal browser dan akan otomatis disinkronkan ke Cloud saat koneksi/kuota pulih (~15.00 WIB).`
+          : `Kelompok "${payload.name}" (${payload.studentIds.length} siswa) berhasil disimpan ke Cloud Firebase.`
       });
     } else {
       setFeedback({
         type: 'error',
-        message: res.error || 'Gagal menyimpan kelompok ke Firebase.'
+        message: res.error || 'Gagal menyimpan kelompok.'
       });
     }
   };
@@ -321,7 +363,12 @@ export const KokurikulerDataView: React.FC<KokurikulerDataViewProps> = ({
 
     const res = await onDeleteGroup(grp.id);
     if (res.success) {
-      setFeedback({ type: 'success', message: `Kelompok "${grp.name}" berhasil dihapus.` });
+      setFeedback({
+        type: 'success',
+        message: res.savedLocally
+          ? `Kelompok "${grp.name}" dihapus di penyimpanan lokal dan ditandai untuk dihapus di Cloud saat koneksi/kuota pulih.`
+          : `Kelompok "${grp.name}" berhasil dihapus.`
+      });
     } else {
       setFeedback({ type: 'error', message: res.error || 'Gagal menghapus kelompok.' });
     }
@@ -343,7 +390,9 @@ export const KokurikulerDataView: React.FC<KokurikulerDataViewProps> = ({
     if (res.success) {
       setFeedback({
         type: 'success',
-        message: `Penilaian kelompok "${grp.name}" ${!grp.isAssessmentLocked ? 'dikunci' : 'dibuka kembali'}.`
+        message: res.savedLocally
+          ? `Status kunci kelompok "${grp.name}" disimpan di penyimpanan lokal dan akan otomatis dikirim ke Cloud saat koneksi/kuota pulih.`
+          : `Penilaian kelompok "${grp.name}" ${!grp.isAssessmentLocked ? 'dikunci' : 'dibuka kembali'}.`
       });
     } else {
       setFeedback({ type: 'error', message: res.error || 'Gagal memperbarui status kunci.' });
@@ -499,7 +548,9 @@ export const KokurikulerDataView: React.FC<KokurikulerDataViewProps> = ({
       setIsActivityModalOpen(false);
       setFeedback({
         type: 'success',
-        message: `Kegiatan "${payload.name}" berhasil disimpan. Anda dapat menyesuaikan subdimensi target di menu Profil Lulusan.`
+        message: res.savedLocally
+          ? `Kegiatan "${payload.name}" disimpan di penyimpanan lokal browser dan akan otomatis disinkronkan ke Cloud saat koneksi/kuota pulih (~15.00 WIB).`
+          : `Kegiatan "${payload.name}" berhasil disimpan. Anda dapat menyesuaikan subdimensi target di menu Profil Lulusan.`
       });
     } else {
       setFeedback({ type: 'error', message: res.error || 'Gagal menyimpan kegiatan.' });
@@ -518,7 +569,12 @@ export const KokurikulerDataView: React.FC<KokurikulerDataViewProps> = ({
     }
     const res = await onDeleteActivity(act.id);
     if (res.success) {
-      setFeedback({ type: 'success', message: `Kegiatan "${act.name}" berhasil dihapus.` });
+      setFeedback({
+        type: 'success',
+        message: res.savedLocally
+          ? `Kegiatan "${act.name}" dihapus di penyimpanan lokal dan ditandai untuk dihapus di Cloud saat koneksi/kuota pulih.`
+          : `Kegiatan "${act.name}" berhasil dihapus.`
+      });
     } else {
       setFeedback({ type: 'error', message: res.error || 'Gagal menghapus kegiatan.' });
     }
@@ -602,7 +658,9 @@ export const KokurikulerDataView: React.FC<KokurikulerDataViewProps> = ({
     if (res.success) {
       setFeedback({
         type: 'success',
-        message: `Target Profil Lulusan untuk kegiatan "${activeMappingActivity.name}" diperbarui (${nextSubIds.length} subdimensi).`
+        message: res.savedLocally
+          ? `Target Profil Lulusan untuk kegiatan "${activeMappingActivity.name}" (${nextSubIds.length} subdimensi) disimpan secara lokal dan akan otomatis dikirim ke Cloud saat koneksi/kuota pulih.`
+          : `Target Profil Lulusan untuk kegiatan "${activeMappingActivity.name}" diperbarui (${nextSubIds.length} subdimensi).`
       });
     } else {
       setFeedback({ type: 'error', message: res.error || 'Gagal menyimpan pemetaan.' });
@@ -624,7 +682,10 @@ export const KokurikulerDataView: React.FC<KokurikulerDataViewProps> = ({
     if (res.success) {
       setFeedback({
         type: 'success',
-        message: nextLock
+        message: res.savedLocally
+          ? res.message ||
+            'Perubahan referensi master disimpan di browser dan akan disinkronkan saat koneksi/kuota pulih.'
+          : nextLock
           ? 'Referensi Master BSKAP 058/H/KR/2025 dikunci untuk menjaga keaslian standar.'
           : 'Kunci Referensi Master dibuka oleh Administrator.'
       });
@@ -641,7 +702,12 @@ export const KokurikulerDataView: React.FC<KokurikulerDataViewProps> = ({
     const res = await onSaveThemes([...activeThemes, newTheme]);
     if (res.success) {
       setNewThemeName('');
-      setFeedback({ type: 'success', message: `Tema "${newTheme.name}" ditambahkan.` });
+      setFeedback({
+        type: 'success',
+        message: res.savedLocally
+          ? `Tema "${newTheme.name}" disimpan secara lokal dan akan otomatis dikirim ke Cloud saat koneksi/kuota pulih.`
+          : `Tema "${newTheme.name}" ditambahkan.`
+      });
     }
   };
 
@@ -649,7 +715,15 @@ export const KokurikulerDataView: React.FC<KokurikulerDataViewProps> = ({
     const updated = activeThemes.map((t) =>
       t.id === themeId ? { ...t, isActive: !t.isActive } : t
     );
-    await onSaveThemes(updated);
+    const res = await onSaveThemes(updated);
+    if (res.success && res.savedLocally) {
+      setFeedback({
+        type: 'success',
+        message:
+          res.message ||
+          'Status tema disimpan di penyimpanan lokal dan akan otomatis disinkronkan saat koneksi/kuota pulih.'
+      });
+    }
   };
 
   const filteredModalStudents = useMemo(() => {
