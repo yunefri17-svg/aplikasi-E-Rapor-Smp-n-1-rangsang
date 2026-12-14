@@ -12,6 +12,7 @@ import {
   setScoresClearedLocally,
   isScoresClearedLocally,
   loadDatabaseFromIndexedDbMirror,
+  normalizeRestoredDatabase,
   AppDatabase,
   calculatePredicate,
   ARIF_ADMIN_USER,
@@ -130,7 +131,10 @@ import {
   clearPendingMasterCollection,
   hasPendingMasterCollection,
   hasQuotaDayRolledOver,
-  syncPendingTombstonesAndDeletesDirect
+  syncPendingTombstonesAndDeletesDirect,
+  resetTombstonesForJsonRestore,
+  getJsonRestoredAtMs,
+  markRestoredMasterCollectionsPending
 } from './services/firebaseSync';
 import {
   mergePreservingLocalRecords,
@@ -434,7 +438,13 @@ export default function App() {
     );
     const remoteClearedAt = remoteData.assessmentPolicy?.scoresClearedAt;
     const prevClearedAt = prev.assessmentPolicy?.scoresClearedAt;
-    const isNewRemoteClearEvent = Boolean(remoteClearedAt && remoteClearedAt !== prevClearedAt);
+    const jsonRestoredAtMs = getJsonRestoredAtMs();
+    const remoteClearedAtMs = remoteClearedAt ? Date.parse(remoteClearedAt) : NaN;
+    const isStaleRemoteClearBeforeRestore =
+      jsonRestoredAtMs > 0 && !Number.isNaN(remoteClearedAtMs) && remoteClearedAtMs <= jsonRestoredAtMs;
+    const isNewRemoteClearEvent = Boolean(
+      remoteClearedAt && remoteClearedAt !== prevClearedAt && !isStaleRemoteClearBeforeRestore
+    );
     const effectiveClearedAt = isNewRemoteClearEvent ? remoteClearedAt : undefined;
 
     const pickLatestSchoolProfile = (local: SchoolProfile, remote?: SchoolProfile): SchoolProfile => {
@@ -739,7 +749,9 @@ export default function App() {
       setScoresClearedLocally(true);
     }
 
-    return sanitizeTeachingAssignments(syncUsersWithTeachers(merged));
+    const result = sanitizeTeachingAssignments(syncUsersWithTeachers(merged));
+    delete (result as any).__localStorageCompacted;
+    return result;
   };
 
   const startRealtimeSync = () => {
@@ -753,8 +765,14 @@ export default function App() {
         let changed = false;
         const updated = { ...prev };
         const incomingClearedAt = payload.assessmentPolicy?.scoresClearedAt;
+        const jsonRestoredAtMs = getJsonRestoredAtMs();
+        const incomingClearedAtMs = incomingClearedAt ? Date.parse(incomingClearedAt) : NaN;
+        const isStaleClearBeforeRestore =
+          jsonRestoredAtMs > 0 && !Number.isNaN(incomingClearedAtMs) && incomingClearedAtMs <= jsonRestoredAtMs;
         const isNewClearEvent = Boolean(
-          incomingClearedAt && incomingClearedAt !== prev.assessmentPolicy?.scoresClearedAt
+          incomingClearedAt &&
+            incomingClearedAt !== prev.assessmentPolicy?.scoresClearedAt &&
+            !isStaleClearBeforeRestore
         );
         const effectiveClearedAt = isNewClearEvent ? incomingClearedAt : undefined;
 
@@ -1006,25 +1024,58 @@ export default function App() {
         if (!isScoresClearedLocally()) {
           const mirrorDb = await loadDatabaseFromIndexedDbMirror();
           if (!isMounted) return;
-          if (mirrorDb && (mirrorDb.scores?.length || mirrorDb.students?.length)) {
+          if (
+            mirrorDb &&
+            (mirrorDb.scores?.length ||
+              mirrorDb.students?.length ||
+              mirrorDb.teachers?.length ||
+              mirrorDb.teachingAssignments?.length ||
+              mirrorDb.formativeAssessments?.length ||
+              mirrorDb.summativeAssessments?.length ||
+              mirrorDb.dailyAssessments?.length)
+          ) {
             const localNow = dbRef.current;
             const mirrorHasExtra =
+              Boolean((localNow as any).__localStorageCompacted) ||
               (mirrorDb.scores?.length || 0) > (localNow.scores?.length || 0) ||
               (mirrorDb.students?.length || 0) > (localNow.students?.length || 0) ||
+              (mirrorDb.teachers?.length || 0) > (localNow.teachers?.length || 0) ||
+              (mirrorDb.classrooms?.length || 0) > (localNow.classrooms?.length || 0) ||
+              (mirrorDb.subjects?.length || 0) > (localNow.subjects?.length || 0) ||
+              (mirrorDb.curricula?.length || 0) > (localNow.curricula?.length || 0) ||
+              (mirrorDb.users?.length || 0) > (localNow.users?.length || 0) ||
+              (mirrorDb.teachingAssignments?.length || 0) > (localNow.teachingAssignments?.length || 0) ||
+              (mirrorDb.learningObjectives?.length || 0) > (localNow.learningObjectives?.length || 0) ||
+              (mirrorDb.kktpConfigs?.length || 0) > (localNow.kktpConfigs?.length || 0) ||
+              (mirrorDb.finalScoreConfigs?.length || 0) > (localNow.finalScoreConfigs?.length || 0) ||
+              (mirrorDb.extracurriculars?.length || 0) > (localNow.extracurriculars?.length || 0) ||
+              (mirrorDb.academicYears?.length || 0) > (localNow.academicYears?.length || 0) ||
+              (mirrorDb.studentMutations?.length || 0) > (localNow.studentMutations?.length || 0) ||
+              (mirrorDb.studentAchievements?.length || 0) > (localNow.studentAchievements?.length || 0) ||
+              (mirrorDb.kokurikulerProjects?.length || 0) > (localNow.kokurikulerProjects?.length || 0) ||
+              (mirrorDb.kokurikulerGroups?.length || 0) > (localNow.kokurikulerGroups?.length || 0) ||
+              (mirrorDb.kokurikulerActivities?.length || 0) > (localNow.kokurikulerActivities?.length || 0) ||
+              (mirrorDb.formativeAssessments?.length || 0) > (localNow.formativeAssessments?.length || 0) ||
+              (mirrorDb.summativeAssessments?.length || 0) > (localNow.summativeAssessments?.length || 0) ||
               (mirrorDb.dailyAssessments?.length || 0) > (localNow.dailyAssessments?.length || 0) ||
+              (mirrorDb.learningChapters?.length || 0) > (localNow.learningChapters?.length || 0) ||
+              (mirrorDb.summativePlans?.length || 0) > (localNow.summativePlans?.length || 0) ||
               (mirrorDb.kokurikulerScores?.length || 0) > (localNow.kokurikulerScores?.length || 0) ||
-              (mirrorDb.attendance?.length || 0) > (localNow.attendance?.length || 0);
+              (mirrorDb.kokurikulerDescriptions?.length || 0) > (localNow.kokurikulerDescriptions?.length || 0) ||
+              (mirrorDb.attendance?.length || 0) > (localNow.attendance?.length || 0) ||
+              (mirrorDb.homeroomNotes?.length || 0) > (localNow.homeroomNotes?.length || 0) ||
+              (mirrorDb.studentExtracurriculars?.length || 0) > (localNow.studentExtracurriculars?.length || 0);
             if (mirrorHasExtra) {
               const hydrated = mergeRemoteDatabaseSafely(localNow, mirrorDb);
               dbRef.current = hydrated;
               setDb(hydrated);
-              saveDatabase(hydrated);
+              saveDatabase(hydrated, { skipMirror: true });
             }
           }
         }
 
-        // If local scores are still empty (and not intentionally purged), force one live Cloud read check
-        // so stale read-quota flags never leave the browser stuck with empty scores when Cloud reads work
+        // If local scores are still empty (and not intentionally purged), check Cloud connectivity once
+        // without forcing master collection re-reads when master data is already cached locally
         const shouldForceRecoverReads =
           dbRef.current.scores.length === 0 && !isScoresClearedLocally();
         const conn = await testFirestoreConnection(shouldForceRecoverReads);
@@ -1052,7 +1103,7 @@ export default function App() {
           localBeforeBoot.subjects.length > 0 &&
           localBeforeBoot.users.length > 0;
 
-        const fetchRes = await fetchFromFirestoreDetailed(shouldForceRecoverReads, {
+        const fetchRes = await fetchFromFirestoreDetailed(false, {
           appState: conn.appState,
           hasLocalMasterData
         });
@@ -3019,11 +3070,16 @@ export default function App() {
 
   const handleRestoreDatabase = (jsonContent: string) => {
     try {
-      const parsed = JSON.parse(jsonContent);
-      setDb(parsed);
-      saveDatabase(parsed);
-      pushAlert('success', 'Database berhasil dipulihkan dari berkas cadangan JSON.');
-      logActivity(currentUser, 'Restore Database', 'Memulihkan database dari berkas cadangan JSON.');
+      const rawParsed = JSON.parse(jsonContent);
+      resetTombstonesForJsonRestore();
+      const restored = normalizeRestoredDatabase(rawParsed);
+      markRestoredMasterCollectionsPending();
+      dbRef.current = restored;
+      setDb(restored);
+      saveDatabase(restored);
+      bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+      pushAlert('success', 'Database lengkap berhasil dipulihkan dari berkas cadangan JSON (termasuk penugasan guru & nilai) dan tersimpan aman di browser.');
+      logActivity(currentUser, 'Restore Database', 'Memulihkan database lengkap dari berkas cadangan JSON.');
     } catch (e: any) {
       pushAlert('error', `Gagal memulihkan database: ${e.message}`);
     }

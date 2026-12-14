@@ -521,7 +521,11 @@ export const loadDatabase = (): AppDatabase => {
       })
     );
 
-    saveDatabase(syncedDb);
+    if ((parsed as any).__localStorageCompacted) {
+      (syncedDb as any).__localStorageCompacted = true;
+    }
+
+    saveDatabase(syncedDb, { skipMirror: true });
     return syncedDb;
   } catch (err) {
     console.error('Failed to load database from localStorage, resetting to initial', err);
@@ -606,8 +610,9 @@ const buildCompactStoragePayload = (db: AppDatabase, stripImages: boolean): AppD
     notifications: Array.isArray(db.notifications) ? db.notifications.slice(0, 30) : [],
     descriptionBank: stripImages ? [] : db.descriptionBank,
     kokurikulerDimensions: stripImages ? [] : db.kokurikulerDimensions,
-    kokurikulerThemes: stripImages ? [] : db.kokurikulerThemes
-  };
+    kokurikulerThemes: stripImages ? [] : db.kokurikulerThemes,
+    __localStorageCompacted: true
+  } as AppDatabase;
 };
 
 const saveEmergencyScoresBackup = (db: AppDatabase): void => {
@@ -773,9 +778,173 @@ const cleanupLegacyFirestoreStorageKeys = (): void => {
   } catch {}
 };
 
-export const saveDatabase = (db: AppDatabase): void => {
-  // Always mirror full uncompressed database to IndexedDB (large quota, never hits 5MB localStorage ceiling)
-  void saveDatabaseToIndexedDbMirror(db);
+const buildUltraCompactLocalPayload = (
+  db: AppDatabase
+): AppDatabase & { __localStorageCompacted: true } => {
+  const base = buildCompactStoragePayload(db, true);
+  return {
+    ...base,
+    formativeAssessments: [],
+    summativeAssessments: [],
+    dailyAssessments: [],
+    learningChapters: [],
+    summativePlans: [],
+    auditLogs: [],
+    notifications: [],
+    __localStorageCompacted: true
+  };
+};
+
+export const normalizeRestoredDatabase = (parsed: any): AppDatabase => {
+  const restoreIso = new Date().toISOString();
+  const stampMissingUpdatedAt = <T,>(list: any): T[] =>
+    Array.isArray(list)
+      ? list.map((item) =>
+          item && typeof item === 'object'
+            ? { ...item, updatedAt: item.updatedAt || restoreIso }
+            : item
+        )
+      : [];
+
+  const activeProfile = syncProfileAcademicYear({
+    ...(parsed?.schoolProfile || initialSchoolProfile),
+    updatedAt: parsed?.schoolProfile?.updatedAt || restoreIso
+  });
+
+  const normalizedPolicy = normalizeAssessmentPolicy(parsed?.assessmentPolicy);
+  if (!normalizedPolicy.updatedAt) {
+    normalizedPolicy.updatedAt = restoreIso;
+  }
+
+  const normalized = sanitizeTeachingAssignments(
+    syncUsersWithTeachers({
+      schoolProfile: activeProfile,
+      curricula: stampMissingUpdatedAt(
+        Array.isArray(parsed?.curricula) && parsed.curricula.length > 0 ? parsed.curricula : initialCurricula
+      ),
+      subjects: stampMissingUpdatedAt(
+        ensureElectiveCodingSubject(
+          Array.isArray(parsed?.subjects) && parsed.subjects.length > 0 ? parsed.subjects : initialSubjects
+        )
+      ),
+      teachers: stampMissingUpdatedAt(Array.isArray(parsed?.teachers) ? parsed.teachers : initialTeachers),
+      classrooms: stampMissingUpdatedAt(
+        sortClassrooms(Array.isArray(parsed?.classrooms) ? parsed.classrooms : initialClassrooms)
+      ),
+      students: stampMissingUpdatedAt(Array.isArray(parsed?.students) ? parsed.students : initialStudents),
+      learningObjectives: stampMissingUpdatedAt(
+        Array.isArray(parsed?.learningObjectives)
+          ? parsed.learningObjectives
+          : initialLearningObjectives
+      ),
+      scores: stampMissingUpdatedAt(Array.isArray(parsed?.scores) ? parsed.scores : []),
+      attendance: stampMissingUpdatedAt(Array.isArray(parsed?.attendance) ? parsed.attendance : []),
+      extracurriculars: stampMissingUpdatedAt(
+        Array.isArray(parsed?.extracurriculars)
+          ? parsed.extracurriculars
+          : initialExtracurriculars
+      ),
+      studentExtracurriculars: stampMissingUpdatedAt(
+        Array.isArray(parsed?.studentExtracurriculars)
+          ? parsed.studentExtracurriculars
+          : []
+      ),
+      homeroomNotes: stampMissingUpdatedAt(Array.isArray(parsed?.homeroomNotes) ? parsed.homeroomNotes : []),
+      users: stampMissingUpdatedAt(
+        ensureConfiguredAdminUsers(Array.isArray(parsed?.users) ? parsed.users : initialUsers)
+      ),
+      auditLogs: Array.isArray(parsed?.auditLogs) ? parsed.auditLogs : initialAuditLogs,
+      notifications: Array.isArray(parsed?.notifications) ? parsed.notifications : [],
+      descriptionBank: mergeDescriptionBankWithDefaults(parsed?.descriptionBank),
+      teachingAssignments: stampMissingUpdatedAt(
+        Array.isArray(parsed?.teachingAssignments)
+          ? parsed.teachingAssignments
+          : initialTeachingAssignments
+      ),
+      learningChapters: stampMissingUpdatedAt(Array.isArray(parsed?.learningChapters) ? parsed.learningChapters : []),
+      summativePlans: stampMissingUpdatedAt(Array.isArray(parsed?.summativePlans) ? parsed.summativePlans : []),
+      formativeAssessments: stampMissingUpdatedAt(
+        Array.isArray(parsed?.formativeAssessments) ? parsed.formativeAssessments : []
+      ),
+      summativeAssessments: stampMissingUpdatedAt(
+        Array.isArray(parsed?.summativeAssessments) ? parsed.summativeAssessments : []
+      ),
+      kktpConfigs: stampMissingUpdatedAt(Array.isArray(parsed?.kktpConfigs) ? parsed.kktpConfigs : initialKKTPConfigs),
+      finalScoreConfigs: stampMissingUpdatedAt(
+        Array.isArray(parsed?.finalScoreConfigs) ? parsed.finalScoreConfigs : []
+      ),
+      academicYears: stampMissingUpdatedAt(
+        Array.isArray(parsed?.academicYears) && parsed.academicYears.length > 0
+          ? parsed.academicYears
+          : initialAcademicYears
+      ),
+      studentMutations: stampMissingUpdatedAt(
+        Array.isArray(parsed?.studentMutations)
+          ? parsed.studentMutations
+          : initialStudentMutations
+      ),
+      studentAchievements: stampMissingUpdatedAt(
+        Array.isArray(parsed?.studentAchievements)
+          ? parsed.studentAchievements
+          : initialStudentAchievements
+      ),
+      kokurikulerProjects: stampMissingUpdatedAt(
+        Array.isArray(parsed?.kokurikulerProjects)
+          ? parsed.kokurikulerProjects
+          : initialKokurikulerProjects
+      ),
+      kokurikulerDimensions: stampMissingUpdatedAt(
+        Array.isArray(parsed?.kokurikulerDimensions) && parsed.kokurikulerDimensions.length > 0
+          ? parsed.kokurikulerDimensions
+          : OFFICIAL_KOKURIKULER_DIMENSIONS
+      ),
+      kokurikulerThemes: stampMissingUpdatedAt(
+        Array.isArray(parsed?.kokurikulerThemes) && parsed.kokurikulerThemes.length > 0
+          ? parsed.kokurikulerThemes
+          : OFFICIAL_KOKURIKULER_THEMES
+      ),
+      kokurikulerGroups: stampMissingUpdatedAt(Array.isArray(parsed?.kokurikulerGroups) ? parsed.kokurikulerGroups : []),
+      kokurikulerActivities: stampMissingUpdatedAt(
+        Array.isArray(parsed?.kokurikulerActivities) ? parsed.kokurikulerActivities : []
+      ),
+      kokurikulerScores: stampMissingUpdatedAt(Array.isArray(parsed?.kokurikulerScores) ? parsed.kokurikulerScores : []),
+      kokurikulerDescriptions: stampMissingUpdatedAt(
+        Array.isArray(parsed?.kokurikulerDescriptions)
+          ? parsed.kokurikulerDescriptions
+          : []
+      ),
+      dailyAssessments: stampMissingUpdatedAt(Array.isArray(parsed?.dailyAssessments) ? parsed.dailyAssessments : []),
+      assessmentPolicy: normalizedPolicy
+    })
+  );
+
+  const hasScores =
+    normalized.scores.length > 0 ||
+    normalized.formativeAssessments.length > 0 ||
+    normalized.summativeAssessments.length > 0 ||
+    (normalized.dailyAssessments?.length || 0) > 0 ||
+    normalized.attendance.length > 0 ||
+    normalized.homeroomNotes.length > 0 ||
+    normalized.studentExtracurriculars.length > 0 ||
+    normalized.kokurikulerScores.length > 0 ||
+    normalized.kokurikulerDescriptions.length > 0;
+  if (hasScores) {
+    setScoresClearedLocally(false);
+  }
+  return normalized;
+};
+
+export const saveDatabase = (
+  db: AppDatabase,
+  options?: { skipMirror?: boolean }
+): void => {
+  const isCompactedPayload = Boolean((db as any).__localStorageCompacted);
+  // Mirror full uncompressed database to IndexedDB unless explicitly skipped or payload was compacted
+  if (!options?.skipMirror && !isCompactedPayload) {
+    const cleanDb = { ...db };
+    delete (cleanDb as any).__localStorageCompacted;
+    void saveDatabaseToIndexedDbMirror(cleanDb);
+  }
 
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
@@ -806,12 +975,19 @@ export const saveDatabase = (db: AppDatabase): void => {
             localStorage.removeItem(SCORES_EMERGENCY_BACKUP_KEY);
             localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactStoragePayload(db, true)));
             return;
-          } catch (finalErr) {
-            saveEmergencyScoresBackup(db);
-            console.warn(
-              'localStorage main cache skipped (storage limit reached); IndexedDB mirror & emergency backup remain active.',
-              finalErr
-            );
+          } catch {
+            // Stage 5: Ultra-compact localStorage core payload (preserves all students, scores, attendance, ekskul, kokurikuler;
+            // heavy granular formative/summative arrays remain safe in IndexedDB mirror)
+            try {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(buildUltraCompactLocalPayload(db)));
+              return;
+            } catch (finalErr) {
+              saveEmergencyScoresBackup(db);
+              console.warn(
+                'localStorage main cache skipped (storage limit reached); IndexedDB mirror & emergency backup remain active.',
+                finalErr
+              );
+            }
           }
         }
       }
@@ -839,7 +1015,7 @@ export const logActivity = (
   if (db.auditLogs.length > 100) {
     db.auditLogs = db.auditLogs.slice(0, 100);
   }
-  saveDatabase(db);
+  saveDatabase(db, { skipMirror: true });
 };
 
 // Predicate calculator based on standard Kemendikbud interval
@@ -1269,22 +1445,37 @@ export const sanitizeTeachingAssignments = (db: AppDatabase): AppDatabase => {
   const assignments = Array.isArray(db.teachingAssignments) ? db.teachingAssignments : [];
 
   const teacherMap = new Map(teachers.map((t) => [t.id, t]));
+  const teacherByNormName = new Map(
+    teachers
+      .filter((t) => t && t.name)
+      .map((t) => [t.name.toLowerCase().replace(/[^a-z0-9]/g, ''), t])
+  );
   const subjectMap = new Map(subjects.map((s) => [s.id, s]));
   const classMap = new Map(classrooms.map((c) => [c.id, c]));
 
-  const validAssignments = assignments.filter((ta) => {
-    return ta && teacherMap.has(ta.teacherId);
-  }).map((ta) => {
-    const t = teacherMap.get(ta.teacherId);
-    const s = subjectMap.get(ta.subjectId);
-    const c = classMap.get(ta.classId);
-    return {
-      ...ta,
-      teacherName: t ? t.name : ta.teacherName,
-      subjectName: s ? s.name : ta.subjectName,
-      className: c ? c.name : ta.className
-    };
-  });
+  const resolveTeacher = (ta: TeachingAssignment) => {
+    if (teacherMap.has(ta.teacherId)) return teacherMap.get(ta.teacherId);
+    if (ta.teacherName) {
+      const norm = ta.teacherName.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (norm && teacherByNormName.has(norm)) return teacherByNormName.get(norm);
+    }
+    return undefined;
+  };
+
+  const validAssignments = assignments
+    .filter((ta) => Boolean(ta && resolveTeacher(ta)))
+    .map((ta) => {
+      const t = resolveTeacher(ta);
+      const s = subjectMap.get(ta.subjectId);
+      const c = classMap.get(ta.classId);
+      return {
+        ...ta,
+        teacherId: t ? t.id : ta.teacherId,
+        teacherName: t ? t.name : ta.teacherName,
+        subjectName: s ? s.name : ta.subjectName,
+        className: c ? c.name : ta.className
+      };
+    });
 
   return {
     ...db,

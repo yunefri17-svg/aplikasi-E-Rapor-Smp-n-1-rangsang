@@ -266,6 +266,14 @@ export function getDeletedEntityIds(): Record<string, string[]> {
 
 export function updateTombstonesFromCloud(cloudTombstones: Record<string, string[]>): void {
   if (!cloudTombstones || typeof cloudTombstones !== 'object') return;
+  try {
+    if (
+      localStorage.getItem(TOMBSTONES_REPLACE_MODE_KEY) === 'true' ||
+      localStorage.getItem(PENDING_TOMBSTONES_SYNC_KEY) === 'true'
+    ) {
+      return;
+    }
+  } catch {}
   const current = getDeletedEntityIds();
   let changed = false;
   Object.keys(cloudTombstones).forEach((coll) => {
@@ -289,6 +297,8 @@ export function updateTombstonesFromCloud(cloudTombstones: Record<string, string
 
 const PENDING_TOMBSTONES_SYNC_KEY = 'erapor_pending_tombstones_sync_v1';
 const PENDING_DOC_DELETES_KEY = 'erapor_pending_doc_deletes_v1';
+const TOMBSTONES_REPLACE_MODE_KEY = 'erapor_tombstones_replace_mode_v1';
+const JSON_RESTORED_AT_KEY = 'erapor_json_restored_at_v1';
 
 const markTombstonesSyncPending = (): void => {
   try {
@@ -299,8 +309,39 @@ const markTombstonesSyncPending = (): void => {
 const clearTombstonesSyncPending = (): void => {
   try {
     localStorage.removeItem(PENDING_TOMBSTONES_SYNC_KEY);
+    localStorage.removeItem(TOMBSTONES_REPLACE_MODE_KEY);
   } catch {}
 };
+
+export function getJsonRestoredAtMs(): number {
+  try {
+    const raw = localStorage.getItem(JSON_RESTORED_AT_KEY);
+    if (!raw) return 0;
+    const ms = Date.parse(raw);
+    return Number.isNaN(ms) ? 0 : ms;
+  } catch {
+    return 0;
+  }
+}
+
+export function resetTombstonesForJsonRestore(): void {
+  inMemoryTombstones = {};
+  try {
+    localStorage.removeItem(DELETED_ENTITIES_KEY);
+    localStorage.removeItem(PENDING_DOC_DELETES_KEY);
+    localStorage.setItem(JSON_RESTORED_AT_KEY, new Date().toISOString());
+    localStorage.setItem(PENDING_TOMBSTONES_SYNC_KEY, 'true');
+    localStorage.setItem(TOMBSTONES_REPLACE_MODE_KEY, 'true');
+  } catch {}
+
+  if (!isWriteQuotaExhausted) {
+    setDoc(doc(db, 'application_settings', 'tombstones'), {})
+      .then(() => {
+        clearTombstonesSyncPending();
+      })
+      .catch(() => {});
+  }
+}
 
 const getPendingDocDeletesMap = (): Record<string, string[]> => {
   try {
@@ -469,6 +510,29 @@ export function clearAllPendingMasterCollections(): void {
   } catch {}
 }
 
+export function markRestoredMasterCollectionsPending(): void {
+  const allMaster = [
+    'schools',
+    'teachers',
+    'students',
+    'classrooms',
+    'subjects',
+    'curricula',
+    'teaching_assignments',
+    'users',
+    'extracurriculars',
+    'description_bank',
+    'assessment_policy',
+    'academic_years',
+    'student_mutations',
+    'student_achievements',
+    'kokurikuler_projects',
+    'kokurikuler_dimensions',
+    'kokurikuler_themes'
+  ];
+  allMaster.forEach((c) => markPendingMasterCollection(c));
+}
+
 export async function syncPendingTombstonesAndDeletesDirect(): Promise<number> {
   if (isWriteQuotaExhausted) return 0;
   let syncedOps = 0;
@@ -486,7 +550,20 @@ export async function syncPendingTombstonesAndDeletesDirect(): Promise<number> {
 
     if (hasPendingTombstones) {
       const tombstones = getDeletedEntityIds();
-      if (Object.keys(tombstones).length > 0) {
+      const isReplaceMode = (() => {
+        try {
+          return localStorage.getItem(TOMBSTONES_REPLACE_MODE_KEY) === 'true';
+        } catch {
+          return false;
+        }
+      })();
+      if (isReplaceMode) {
+        await withTimeout(
+          setDoc(doc(db, 'application_settings', 'tombstones'), cleanForFirestore(tombstones)),
+          15000
+        );
+        syncedOps += 1;
+      } else if (Object.keys(tombstones).length > 0) {
         await withTimeout(
           setDoc(doc(db, 'application_settings', 'tombstones'), cleanForFirestore(tombstones), { merge: true }),
           15000
