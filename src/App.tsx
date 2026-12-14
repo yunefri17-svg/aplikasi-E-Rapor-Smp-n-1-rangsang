@@ -10,6 +10,8 @@ import {
   purgeAllScoresAndAssessments,
   PurgeScoresOptions,
   setScoresClearedLocally,
+  isScoresClearedLocally,
+  loadDatabaseFromIndexedDbMirror,
   AppDatabase,
   calculatePredicate,
   ARIF_ADMIN_USER,
@@ -1000,10 +1002,35 @@ export default function App() {
     // Initial check & safe fetch from Cloud Firestore on boot (connection check BEFORE attaching listeners)
     const initCloud = async () => {
       try {
-        const conn = await testFirestoreConnection();
+        // First, recover from our dedicated IndexedDB mirror if localStorage ever hit its 5MB ceiling
+        if (!isScoresClearedLocally()) {
+          const mirrorDb = await loadDatabaseFromIndexedDbMirror();
+          if (!isMounted) return;
+          if (mirrorDb && (mirrorDb.scores?.length || mirrorDb.students?.length)) {
+            const localNow = dbRef.current;
+            const mirrorHasExtra =
+              (mirrorDb.scores?.length || 0) > (localNow.scores?.length || 0) ||
+              (mirrorDb.students?.length || 0) > (localNow.students?.length || 0) ||
+              (mirrorDb.dailyAssessments?.length || 0) > (localNow.dailyAssessments?.length || 0) ||
+              (mirrorDb.kokurikulerScores?.length || 0) > (localNow.kokurikulerScores?.length || 0) ||
+              (mirrorDb.attendance?.length || 0) > (localNow.attendance?.length || 0);
+            if (mirrorHasExtra) {
+              const hydrated = mergeRemoteDatabaseSafely(localNow, mirrorDb);
+              dbRef.current = hydrated;
+              setDb(hydrated);
+              saveDatabase(hydrated);
+            }
+          }
+        }
+
+        // If local scores are still empty (and not intentionally purged), force one live Cloud read check
+        // so stale read-quota flags never leave the browser stuck with empty scores when Cloud reads work
+        const shouldForceRecoverReads =
+          dbRef.current.scores.length === 0 && !isScoresClearedLocally();
+        const conn = await testFirestoreConnection(shouldForceRecoverReads);
         if (!isMounted) return;
 
-        // If network/read-quota prevents server reads, still attempt IndexedDB cache recovery
+        // If network/read-quota prevents server reads, still attempt Firestore IndexedDB cache recovery
         if (!conn.success && !conn.readAvailable) {
           const cached = await fetchFromFirestoreCacheOnly();
           if (isMounted && cached) {
@@ -1025,7 +1052,7 @@ export default function App() {
           localBeforeBoot.subjects.length > 0 &&
           localBeforeBoot.users.length > 0;
 
-        const fetchRes = await fetchFromFirestoreDetailed(false, {
+        const fetchRes = await fetchFromFirestoreDetailed(shouldForceRecoverReads, {
           appState: conn.appState,
           hasLocalMasterData
         });

@@ -658,31 +658,161 @@ const saveEmergencyScoresBackup = (db: AppDatabase): void => {
   }
 };
 
+const IDB_MIRROR_DB_NAME = 'erapor_local_mirror_v1';
+const IDB_MIRROR_STORE_NAME = 'app_db';
+const IDB_MIRROR_KEY = 'primary';
+
+const openMirrorIdb = (): Promise<IDBDatabase | null> => {
+  return new Promise((resolve) => {
+    try {
+      if (typeof indexedDB === 'undefined') {
+        resolve(null);
+        return;
+      }
+      const req = indexedDB.open(IDB_MIRROR_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        try {
+          const dbInst = req.result;
+          if (!dbInst.objectStoreNames.contains(IDB_MIRROR_STORE_NAME)) {
+            dbInst.createObjectStore(IDB_MIRROR_STORE_NAME);
+          }
+        } catch {}
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+};
+
+export const saveDatabaseToIndexedDbMirror = async (db: AppDatabase): Promise<void> => {
+  try {
+    const idb = await openMirrorIdb();
+    if (!idb) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = idb.transaction(IDB_MIRROR_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(IDB_MIRROR_STORE_NAME);
+        store.put({ ...db, __mirroredAt: new Date().toISOString() }, IDB_MIRROR_KEY);
+        tx.oncomplete = () => {
+          idb.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          idb.close();
+          resolve();
+        };
+      } catch {
+        try {
+          idb.close();
+        } catch {}
+        resolve();
+      }
+    });
+  } catch {
+    // Ignore IndexedDB mirror errors
+  }
+};
+
+export const loadDatabaseFromIndexedDbMirror = async (): Promise<AppDatabase | null> => {
+  try {
+    const idb = await openMirrorIdb();
+    if (!idb) return null;
+    return await new Promise<AppDatabase | null>((resolve) => {
+      try {
+        const tx = idb.transaction(IDB_MIRROR_STORE_NAME, 'readonly');
+        const store = tx.objectStore(IDB_MIRROR_STORE_NAME);
+        const req = store.get(IDB_MIRROR_KEY);
+        req.onsuccess = () => {
+          const res = req.result;
+          idb.close();
+          if (res && typeof res === 'object') {
+            const { __mirroredAt: _ignored, ...cleanDb } = res as any;
+            resolve(cleanDb as AppDatabase);
+          } else {
+            resolve(null);
+          }
+        };
+        req.onerror = () => {
+          idb.close();
+          resolve(null);
+        };
+      } catch {
+        try {
+          idb.close();
+        } catch {}
+        resolve(null);
+      }
+    });
+  } catch {
+    return null;
+  }
+};
+
+const cleanupLegacyFirestoreStorageKeys = (): void => {
+  try {
+    localStorage.removeItem('erapor_backup_pre_kokurikuler_v1');
+    localStorage.removeItem('erapor_smpn1rangsang_db_v2');
+    localStorage.removeItem('erapor_smpn1rangsang_db_v1');
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (
+        key &&
+        !key.startsWith('erapor_') &&
+        (key.startsWith('firestore_targets_') ||
+          key.startsWith('firestore_clients_') ||
+          key.startsWith('firestore_mutations_') ||
+          key.startsWith('firestore_online_state_') ||
+          key.startsWith('firestore_sequence_number_'))
+      ) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch {}
+};
+
 export const saveDatabase = (db: AppDatabase): void => {
-  saveEmergencyScoresBackup(db);
+  // Always mirror full uncompressed database to IndexedDB (large quota, never hits 5MB localStorage ceiling)
+  void saveDatabaseToIndexedDbMirror(db);
+
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+    saveEmergencyScoresBackup(db);
     return;
   } catch {
-    // Stage 1: Evict obsolete legacy backups and retry full payload
+    // Stage 1: Evict obsolete legacy backups & stale SDK keys and retry full payload
     try {
-      localStorage.removeItem('erapor_backup_pre_kokurikuler_v1');
-      localStorage.removeItem('erapor_smpn1rangsang_db_v2');
-      localStorage.removeItem('erapor_smpn1rangsang_db_v1');
+      cleanupLegacyFirestoreStorageKeys();
       localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      saveEmergencyScoresBackup(db);
       return;
     } catch {
       // Stage 2: Retry with compacted cache (preserving all scores, students, and assessments)
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactStoragePayload(db, false)));
+        saveEmergencyScoresBackup(db);
         return;
       } catch {
         // Stage 3: Retry omitting large embedded base64 photos/logos from localStorage cache only
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactStoragePayload(db, true)));
+          saveEmergencyScoresBackup(db);
           return;
-        } catch (finalErr) {
-          console.warn('localStorage main cache skipped (storage limit reached); emergency scores backup & Cloud state remain active.', finalErr);
+        } catch {
+          // Stage 4: Evict duplicate emergency backup so main STORAGE_KEY (with all scores & students) fits
+          try {
+            localStorage.removeItem(SCORES_EMERGENCY_BACKUP_KEY);
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(buildCompactStoragePayload(db, true)));
+            return;
+          } catch (finalErr) {
+            saveEmergencyScoresBackup(db);
+            console.warn(
+              'localStorage main cache skipped (storage limit reached); IndexedDB mirror & emergency backup remain active.',
+              finalErr
+            );
+          }
         }
       }
     }

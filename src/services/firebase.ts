@@ -2,6 +2,8 @@ import { initializeApp, getApps, getApp, setLogLevel } from 'firebase/app';
 import {
   getFirestore,
   initializeFirestore,
+  persistentLocalCache,
+  persistentSingleTabManager,
   memoryLocalCache,
   Firestore
 } from 'firebase/firestore';
@@ -69,16 +71,24 @@ export function handleFirestoreError(
 // Initialize Firebase App singleton
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
-// Initialize Firestore with memory cache + eager garbage collection to avoid localStorage QuotaExceededError
+// Initialize Firestore with single-tab IndexedDB persistent cache (never writes firestore_targets_* to localStorage)
 function initFirestoreInstance(): Firestore {
   const dbId = firebaseConfig.firestoreDatabaseId;
   try {
     if (typeof window !== 'undefined') {
-      // Clean up only internal Firebase SDK localStorage cache keys (never touch app 'erapor_*' keys)
+      // Clean up legacy multi-tab firestore_* localStorage keys that caused QuotaExceededError (never touch app 'erapor_*' keys)
       try {
         for (let i = localStorage.length - 1; i >= 0; i--) {
           const key = localStorage.key(i);
-          if (key && !key.startsWith('erapor_') && (key.startsWith('firestore_') || key.startsWith('firebase:'))) {
+          if (
+            key &&
+            !key.startsWith('erapor_') &&
+            (key.startsWith('firestore_targets_') ||
+              key.startsWith('firestore_clients_') ||
+              key.startsWith('firestore_mutations_') ||
+              key.startsWith('firestore_online_state_') ||
+              key.startsWith('firestore_sequence_number_'))
+          ) {
             localStorage.removeItem(key);
           }
         }
@@ -86,31 +96,23 @@ function initFirestoreInstance(): Firestore {
         // Ignore localStorage cleanup errors
       }
 
-      // Clean up any IndexedDB firestore databases
-      try {
-        if (typeof indexedDB !== 'undefined' && indexedDB.databases) {
-          indexedDB.databases().then((dbs) => {
-            dbs.forEach((dbInfo) => {
-              if (dbInfo.name && (dbInfo.name.includes('firestore') || dbInfo.name.includes('firebase'))) {
-                indexedDB.deleteDatabase(dbInfo.name);
-              }
-            });
-          }).catch(() => {});
-        }
-      } catch {
-        // Ignore
-      }
-
-      const cacheSettings = {
-        localCache: memoryLocalCache()
-      };
+      const cacheSettings =
+        typeof indexedDB !== 'undefined'
+          ? {
+              localCache: persistentLocalCache({
+                tabManager: persistentSingleTabManager({ forceOwnership: true })
+              })
+            }
+          : {
+              localCache: memoryLocalCache()
+            };
 
       return dbId
         ? initializeFirestore(firebaseApp, cacheSettings, dbId)
         : initializeFirestore(firebaseApp, cacheSettings);
     }
   } catch {
-    // Fallback when already initialized (e.g. HMR)
+    // Fallback when already initialized (e.g. HMR) or IndexedDB unavailable
   }
   return dbId ? getFirestore(firebaseApp, dbId) : getFirestore(firebaseApp);
 }
