@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Attendance, Classroom, Student, User } from '../types/erapor';
 import { CalendarCheck2, Save, Check, Users, Search, AlertCircle, FileSpreadsheet, Lock } from 'lucide-react';
 import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
 import { sortClassrooms } from '../utils/classroomSort';
+import { isQuotaExhaustedNow } from '../services/firebaseSync';
 
 interface DataAbsensiViewProps {
   attendanceList: Attendance[];
@@ -30,7 +31,7 @@ export const DataAbsensiView: React.FC<DataAbsensiViewProps> = ({
     isWaliKelas && currentUser.classId ? currentUser.classId : classrooms[0]?.id || 'cls-vii-1'
   );
   const [search, setSearch] = useState('');
-  const [saveToast, setSaveToast] = useState(false);
+  const [saveToast, setSaveToast] = useState<false | 'cloud' | 'local'>(false);
 
   // Security check: if Wali Kelas attempts to access another class
   const isUnauthorized = isWaliKelas && currentUser.classId && selectedClass !== currentUser.classId;
@@ -67,18 +68,56 @@ export const DataAbsensiView: React.FC<DataAbsensiViewProps> = ({
     return map;
   });
 
-  const handleUpdate = (studentId: string, field: 'sakit' | 'izin' | 'alpa', val: number) => {
-    const current = records[studentId] || { sakit: 0, izin: 0, alpa: 0 };
-    setRecords({
-      ...records,
-      [studentId]: {
-        ...current,
-        [field]: Math.max(0, val)
+  const prevContextRef = useRef(`${selectedClass}::${academicYear}::${semester}`);
+  const dirtyStudentIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const contextKey = `${selectedClass}::${academicYear}::${semester}`;
+    const isContextChanged = prevContextRef.current !== contextKey;
+    if (isContextChanged) {
+      prevContextRef.current = contextKey;
+      dirtyStudentIdsRef.current.clear();
+    }
+
+    setRecords((prev) => {
+      const remoteForPeriod: Record<string, { sakit: number; izin: number; alpa: number }> = {};
+      attendanceList.forEach((att) => {
+        if (att.academicYear === academicYear && att.semester === semester) {
+          remoteForPeriod[att.studentId] = { sakit: att.sakit, izin: att.izin, alpa: att.alpa };
+        }
+      });
+
+      if (isContextChanged) {
+        return remoteForPeriod;
       }
+
+      const next: Record<string, { sakit: number; izin: number; alpa: number }> = { ...remoteForPeriod };
+      dirtyStudentIdsRef.current.forEach((sid) => {
+        if (prev[sid]) {
+          next[sid] = prev[sid];
+        }
+      });
+      return next;
+    });
+  }, [attendanceList, selectedClass, academicYear, semester]);
+
+  const handleUpdate = (studentId: string, field: 'sakit' | 'izin' | 'alpa', val: number) => {
+    dirtyStudentIdsRef.current.add(studentId);
+    setRecords((prev) => {
+      const current = prev[studentId] || { sakit: 0, izin: 0, alpa: 0 };
+      return {
+        ...prev,
+        [studentId]: {
+          ...current,
+          [field]: Math.max(0, val)
+        }
+      };
     });
   };
 
   const handleSave = () => {
+    const now = new Date().toISOString();
+    const isLocalMode = isQuotaExhaustedNow() || (typeof navigator !== 'undefined' && !navigator.onLine);
     const toSave: Attendance[] = classStudents.map((std) => {
       const rec = records[std.id] || { sakit: 0, izin: 0, alpa: 0 };
       const cleanYear = (academicYear || '').replace(/\//g, '_');
@@ -90,13 +129,15 @@ export const DataAbsensiView: React.FC<DataAbsensiViewProps> = ({
         semester,
         sakit: rec.sakit,
         izin: rec.izin,
-        alpa: rec.alpa
+        alpa: rec.alpa,
+        updatedAt: now
       };
     });
 
+    dirtyStudentIdsRef.current.clear();
     onSaveAttendance(toSave);
-    setSaveToast(true);
-    setTimeout(() => setSaveToast(false), 3000);
+    setSaveToast(isLocalMode ? 'local' : 'cloud');
+    setTimeout(() => setSaveToast(false), 3500);
   };
 
   const filteredStudents = classStudents.filter((s) =>
@@ -117,9 +158,15 @@ export const DataAbsensiView: React.FC<DataAbsensiViewProps> = ({
         </div>
 
         {saveToast && (
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold animate-in fade-in">
+          <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold animate-in fade-in ${
+            saveToast === 'local'
+              ? 'bg-amber-50 text-amber-800 border-amber-200'
+              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+          }`}>
             <Check className="w-4 h-4" />
-            Rekap Absensi Berhasil Disimpan ke Rapor!
+            {saveToast === 'local'
+              ? 'Absensi Tersimpan Lokal (Otomatis ke Cloud saat kuota pulih)!'
+              : 'Rekap Absensi Berhasil Disimpan ke Rapor!'}
           </div>
         )}
       </div>

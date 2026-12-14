@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   AssessmentDescriptionStatus,
   AssessmentPolicyConfig,
@@ -68,6 +68,7 @@ import {
 } from '../utils/electiveSubjectHelper';
 import { resolveTeacherForUser } from '../utils/teacherAssignmentHelper';
 import { buildDeterministicScoreId } from '../utils/assessmentCalculation';
+import { isQuotaExhaustedNow } from '../services/firebaseSync';
 
 interface DeskripsiNilaiViewProps {
   classrooms: Classroom[];
@@ -224,6 +225,13 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
   });
 
   const [checklistDirtyIds, setChecklistDirtyIds] = useState<Record<string, boolean>>({});
+  const [scoreDirtyIds, setScoreDirtyIds] = useState<Record<string, boolean>>({});
+  const checklistDirtyIdsRef = useRef<Record<string, boolean>>({});
+  const scoreDirtyIdsRef = useRef<Record<string, boolean>>({});
+  const draftDirtyIdsRef = useRef<Record<string, boolean>>({});
+  checklistDirtyIdsRef.current = checklistDirtyIds;
+  scoreDirtyIdsRef.current = scoreDirtyIds;
+  const prevContextRef = useRef<string>('');
   const [showTpSummary, setShowTpSummary] = useState(false);
 
   const [confirmOverwriteModal, setConfirmOverwriteModal] = useState<{
@@ -374,86 +382,110 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
   const [localScores, setLocalScores] = useState<Record<string, AssessmentScore>>({});
 
   useEffect(() => {
-    const sanitizedYear = (academicYear || '').replace(/\//g, '_');
-    const validTpSet = new Set(relevantTPs.map((t) => t.id));
-    const map: Record<string, AssessmentScore> = {};
+    const contextSignature = `${selectedClass}__${selectedSubject}__${academicYear}__${semester}`;
+    const isContextSwitch = prevContextRef.current !== contextSignature;
+    prevContextRef.current = contextSignature;
 
+    const validTpSet = new Set(relevantTPs.map((t) => t.id));
     const normYear = normalizeAcademicYearValue(academicYear);
     const normSem = normalizeSemesterValue(semester);
-    classStudents.forEach((std) => {
-      const existing = scores.find(
-        (sc) =>
-          sc.studentId === std.id &&
-          sc.subjectId === selectedSubject &&
-          (sc.classId === selectedClass || !sc.classId) &&
-          normalizeAcademicYearValue(sc.academicYear) === normYear &&
-          normalizeSemesterValue(sc.semester) === normSem
-      );
-      const analysis = analysisByStudent[std.id];
 
-      if (existing) {
-        const hasDesc = Boolean(
-          (existing.finalDescription || '').trim() ||
-            (existing.highestCompetenceDesc || '').trim() ||
-            (existing.lowestCompetenceDesc || '').trim()
+    setLocalScores((prevLocalScores) => {
+      const map: Record<string, AssessmentScore> = {};
+
+      classStudents.forEach((std) => {
+        if (
+          !isContextSwitch &&
+          (checklistDirtyIdsRef.current[std.id] ||
+            scoreDirtyIdsRef.current[std.id] ||
+            draftDirtyIdsRef.current[std.id]) &&
+          prevLocalScores[std.id]
+        ) {
+          map[std.id] = prevLocalScores[std.id];
+          return;
+        }
+
+        const existing = scores.find(
+          (sc) =>
+            sc.studentId === std.id &&
+            sc.subjectId === selectedSubject &&
+            (sc.classId === selectedClass || !sc.classId) &&
+            normalizeAcademicYearValue(sc.academicYear) === normYear &&
+            normalizeSemesterValue(sc.semester) === normSem
         );
-        const derivedStatus: AssessmentDescriptionStatus =
-          existing.descriptionStatus || (hasDesc ? 'Sudah disimpan' : 'Belum dibuat');
+        const analysis = analysisByStudent[std.id];
 
-        const optIds = Array.isArray(existing.selectedOptimalTpIds)
-          ? existing.selectedOptimalTpIds.filter((id) => validTpSet.has(id))
-          : [];
-        const impIds = Array.isArray(existing.selectedImprovementTpIds)
-          ? existing.selectedImprovementTpIds.filter((id) => validTpSet.has(id) && !optIds.includes(id))
-          : [];
+        if (existing) {
+          const hasDesc = Boolean(
+            (existing.finalDescription || '').trim() ||
+              (existing.highestCompetenceDesc || '').trim() ||
+              (existing.lowestCompetenceDesc || '').trim()
+          );
+          const derivedStatus: AssessmentDescriptionStatus =
+            existing.descriptionStatus || (hasDesc ? 'Sudah disimpan' : 'Belum dibuat');
 
-        map[std.id] = {
-          ...existing,
-          studentName: std.name,
-          subjectName: currentSubjectObj?.name || existing.subjectName,
-          className: currentClass?.name || existing.className,
-          selectedOptimalTpIds: optIds,
-          selectedImprovementTpIds: impIds,
-          tpAnalysis: existing.tpAnalysis || analysis?.tpSummaries,
-          completenessWarning: existing.completenessWarning,
-          descriptionStatus: derivedStatus
-        };
-      } else {
-        map[std.id] = {
-          id: buildDeterministicScoreId(std.id, selectedSubject, academicYear, semester),
-          studentId: std.id,
-          studentName: std.name,
-          subjectId: selectedSubject,
-          subjectName: currentSubjectObj?.name || '',
-          classId: selectedClass,
-          className: currentClass?.name || '',
-          teacherId: currentTeacher?.id || '',
-          teacherName: currentTeacher?.name || currentUser.name,
-          academicYear,
-          semester,
-          formatifScores: {},
-          sumatifMateriScores: {},
-          sumatifAkhirSemester: 0,
-          finalScore: 0,
-          predicate: 'D',
-          selectedOptimalTpIds: [],
-          selectedImprovementTpIds: [],
-          highestCompetenceDesc: '',
-          lowestCompetenceDesc: '',
-          generatedDescription: '',
-          finalDescription: '',
-          descriptionStatus: 'Belum dibuat',
-          tpAnalysis: analysis?.tpSummaries,
-          achievedObjectives: [],
-          objectivesForImprovement: [],
-          status: 'BELUM',
-          updatedAt: ''
-        };
-      }
+          const optIds = Array.isArray(existing.selectedOptimalTpIds)
+            ? existing.selectedOptimalTpIds.filter((id) => validTpSet.has(id))
+            : [];
+          const impIds = Array.isArray(existing.selectedImprovementTpIds)
+            ? existing.selectedImprovementTpIds.filter((id) => validTpSet.has(id) && !optIds.includes(id))
+            : [];
+
+          map[std.id] = {
+            ...existing,
+            studentName: std.name,
+            subjectName: currentSubjectObj?.name || existing.subjectName,
+            className: currentClass?.name || existing.className,
+            selectedOptimalTpIds: optIds,
+            selectedImprovementTpIds: impIds,
+            tpAnalysis: existing.tpAnalysis || analysis?.tpSummaries,
+            completenessWarning: existing.completenessWarning,
+            descriptionStatus: derivedStatus
+          };
+        } else {
+          map[std.id] = {
+            id: buildDeterministicScoreId(std.id, selectedSubject, academicYear, semester),
+            studentId: std.id,
+            studentName: std.name,
+            subjectId: selectedSubject,
+            subjectName: currentSubjectObj?.name || '',
+            classId: selectedClass,
+            className: currentClass?.name || '',
+            teacherId: currentTeacher?.id || '',
+            teacherName: currentTeacher?.name || currentUser.name,
+            academicYear,
+            semester,
+            formatifScores: {},
+            sumatifMateriScores: {},
+            sumatifAkhirSemester: 0,
+            finalScore: 0,
+            predicate: 'D',
+            selectedOptimalTpIds: [],
+            selectedImprovementTpIds: [],
+            highestCompetenceDesc: '',
+            lowestCompetenceDesc: '',
+            generatedDescription: '',
+            finalDescription: '',
+            descriptionStatus: 'Belum dibuat',
+            tpAnalysis: analysis?.tpSummaries,
+            achievedObjectives: [],
+            objectivesForImprovement: [],
+            status: 'BELUM',
+            updatedAt: ''
+          };
+        }
+      });
+
+      return map;
     });
 
-    setLocalScores(map);
-    setChecklistDirtyIds({});
+    if (isContextSwitch) {
+      checklistDirtyIdsRef.current = {};
+      scoreDirtyIdsRef.current = {};
+      draftDirtyIdsRef.current = {};
+      setChecklistDirtyIds({});
+      setScoreDirtyIds({});
+    }
   }, [
     classStudents,
     scores,
@@ -486,6 +518,8 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
           predicate: 'D'
         }
       });
+      scoreDirtyIdsRef.current = { ...scoreDirtyIdsRef.current, [studentId]: true };
+      setScoreDirtyIds((prev) => ({ ...prev, [studentId]: true }));
       return;
     }
 
@@ -505,6 +539,8 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
         updatedById: currentUser.id
       }
     });
+    scoreDirtyIdsRef.current = { ...scoreDirtyIdsRef.current, [studentId]: true };
+    setScoreDirtyIds((prev) => ({ ...prev, [studentId]: true }));
   };
 
   // Per-student individual TP checklist toggle
@@ -542,6 +578,7 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
         selectedImprovementTpIds: nextImp
       }
     });
+    checklistDirtyIdsRef.current = { ...checklistDirtyIdsRef.current, [studentId]: true };
     setChecklistDirtyIds((prev) => ({ ...prev, [studentId]: true }));
   };
 
@@ -568,6 +605,7 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
         selectedImprovementTpIds: suggested.improvementTpIds
       }
     });
+    checklistDirtyIdsRef.current = { ...checklistDirtyIdsRef.current, [studentId]: true };
     setChecklistDirtyIds((prev) => ({ ...prev, [studentId]: true }));
   };
 
@@ -598,6 +636,7 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
     });
 
     setLocalScores(updated);
+    checklistDirtyIdsRef.current = nextDirty;
     setChecklistDirtyIds(nextDirty);
     setSaveToast(
       count > 0
@@ -693,17 +732,23 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
 
       const next = applyChecklistCompositionToStudent(std, cur);
       updated[std.id] = next;
-      if (next.descriptionStatus === 'Draft otomatis') generatedCount++;
+      if (next.descriptionStatus === 'Draft otomatis') {
+        draftDirtyIdsRef.current = { ...draftDirtyIdsRef.current, [std.id]: true };
+        generatedCount++;
+      }
     });
 
     setLocalScores(updated);
     setConfirmOverwriteModal(null);
+    const localOnly = isQuotaExhaustedNow();
     setSaveToast(
       generatedCount > 0
-        ? `${generatedCount} deskripsi disusun dari checklist TP siswa (Draft otomatis). Klik "Simpan Data Nilai" untuk menyimpan ke Firebase.`
+        ? localOnly
+          ? `${generatedCount} deskripsi disusun dari checklist TP siswa (Draft otomatis). Klik "Simpan Data Nilai" untuk menyimpan aman di browser (otomatis sinkron ke Cloud ~15.00 WIB).`
+          : `${generatedCount} deskripsi disusun dari checklist TP siswa (Draft otomatis). Klik "Simpan Data Nilai" untuk menyimpan permanen.`
         : 'Belum ada siswa dengan checklist TP yang dipilih. Centang TP Optimal / Perlu Pendampingan per siswa terlebih dahulu.'
     );
-    setTimeout(() => setSaveToast(null), 4000);
+    setTimeout(() => setSaveToast(null), 5000);
   };
 
   const handleBulkComposeClick = () => {
@@ -744,6 +789,7 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
     }
     const std = classStudents.find((s) => s.id === studentId);
     if (!std || !cur) return;
+    draftDirtyIdsRef.current = { ...draftDirtyIdsRef.current, [studentId]: true };
     setLocalScores({
       ...localScores,
       [studentId]: applyChecklistCompositionToStudent(std, cur)
@@ -755,6 +801,7 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
     const std = classStudents.find((s) => s.id === confirmOverwriteModal.studentId);
     const cur = localScores[confirmOverwriteModal.studentId];
     if (std && cur) {
+      draftDirtyIdsRef.current = { ...draftDirtyIdsRef.current, [std.id]: true };
       setLocalScores({
         ...localScores,
         [std.id]: applyChecklistCompositionToStudent(std, cur)
@@ -765,7 +812,9 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
 
   const executeSaveAll = (recomposeManualProtected: boolean) => {
     if (isReadOnly) return;
-    const nowTime = new Date().toISOString().replace('T', ' ').substring(0, 16);
+    const nowTime = new Date().toISOString();
+    const normYear = normalizeAcademicYearValue(academicYear);
+    const normSem = normalizeSemesterValue(semester);
 
     const toSave: AssessmentScore[] = [];
     const nextLocal = { ...localScores };
@@ -774,11 +823,19 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
       const cur = nextLocal[std.id];
       if (!cur) return;
 
-      const existing = scores.find((s) => s.id === cur.id);
+      const existing = scores.find(
+        (s) =>
+          s.id === cur.id ||
+          (s.studentId === std.id &&
+            s.subjectId === selectedSubject &&
+            (s.classId === selectedClass || !s.classId) &&
+            normalizeAcademicYearValue(s.academicYear) === normYear &&
+            normalizeSemesterValue(s.semester) === normSem)
+      );
       const hasChecked =
         (cur.selectedOptimalTpIds?.length || 0) > 0 ||
         (cur.selectedImprovementTpIds?.length || 0) > 0;
-      const isDirty = Boolean(checklistDirtyIds[std.id]);
+      const isDirty = Boolean(checklistDirtyIds[std.id] || scoreDirtyIds[std.id]);
       const isDraft = cur.descriptionStatus === 'Draft otomatis';
       const needsInitialDesc = hasChecked && (!existing || existing.descriptionStatus === 'Belum dibuat');
       const hasScoreOrRecord =
@@ -833,18 +890,25 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
 
     setConfirmOverwriteModal(null);
     if (toSave.length === 0) {
-      setSaveToast('Belum ada nilai atau checklist TP siswa yang diisi untuk disimpan.');
+      setSaveToast('Belum ada perubahan nilai atau checklist TP siswa baru untuk disimpan.');
       setTimeout(() => setSaveToast(null), 3500);
       return;
     }
 
+    checklistDirtyIdsRef.current = {};
+    scoreDirtyIdsRef.current = {};
+    draftDirtyIdsRef.current = {};
     setLocalScores(nextLocal);
     setChecklistDirtyIds({});
+    setScoreDirtyIds({});
     onSaveScores(toSave);
+    const localOnly = isQuotaExhaustedNow() || (typeof navigator !== 'undefined' && !navigator.onLine);
     setSaveToast(
-      `${toSave.length} data nilai & deskripsi capaian kompetensi berhasil disusun dari checklist TP dan disimpan ke Firebase!`
+      localOnly
+        ? `${toSave.length} data nilai & deskripsi tersimpan aman di browser (Penyimpanan Lokal Aktif) dan akan otomatis masuk ke Cloud saat kuota/koneksi pulih (~15.00 WIB).`
+        : `${toSave.length} data nilai & deskripsi capaian kompetensi berhasil disusun dari checklist TP dan disimpan!`
     );
-    setTimeout(() => setSaveToast(null), 4000);
+    setTimeout(() => setSaveToast(null), 5000);
   };
 
   const handleSaveAllClick = () => {
@@ -975,8 +1039,16 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
     };
 
     const nextMap = { ...localScores, [editModalStudentId]: updatedRecord };
+    delete checklistDirtyIdsRef.current[editModalStudentId];
+    delete scoreDirtyIdsRef.current[editModalStudentId];
+    delete draftDirtyIdsRef.current[editModalStudentId];
     setLocalScores(nextMap);
     setChecklistDirtyIds((prev) => {
+      const next = { ...prev };
+      delete next[editModalStudentId];
+      return next;
+    });
+    setScoreDirtyIds((prev) => {
       const next = { ...prev };
       delete next[editModalStudentId];
       return next;
@@ -984,12 +1056,17 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
     setEditModalStudentId(null);
 
     onSaveScores([updatedRecord]);
+    const localOnly = isQuotaExhaustedNow() || (typeof navigator !== 'undefined' && !navigator.onLine);
     setSaveToast(
       finalize
-        ? 'Deskripsi berhasil difinalisasi dan disinkronkan ke Rapor!'
-        : 'Perubahan deskripsi guru berhasil disimpan ke Firebase!'
+        ? localOnly
+          ? 'Deskripsi difinalisasi & tersimpan lokal di browser (siap sinkron ke Cloud ~15.00 WIB).'
+          : 'Deskripsi berhasil difinalisasi dan disinkronkan ke Rapor!'
+        : localOnly
+        ? 'Perubahan deskripsi tersimpan aman di browser (menunggu kuota/koneksi pulih ~15.00 WIB).'
+        : 'Perubahan deskripsi guru berhasil disimpan!'
     );
-    setTimeout(() => setSaveToast(null), 3000);
+    setTimeout(() => setSaveToast(null), 4000);
   };
 
   const handleSaveBankChanges = () => {
@@ -1795,7 +1872,7 @@ export const DeskripsiNilaiView: React.FC<DeskripsiNilaiViewProps> = ({
                 className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1.5"
               >
                 <Save className="w-3.5 h-3.5" />
-                Simpan Edit ke Firebase
+                Simpan Edit Deskripsi
               </button>
               <button
                 onClick={() => handleSaveManualEdit(true)}

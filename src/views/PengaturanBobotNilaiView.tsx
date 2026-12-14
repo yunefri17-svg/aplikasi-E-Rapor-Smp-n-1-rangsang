@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AssessmentPolicyConfig, SasNotConductedPolicy, User } from '../types/erapor';
 import {
   DEFAULT_ASSESSMENT_POLICY,
   normalizeAssessmentPolicy
 } from '../utils/tpAnalysisAndDescription';
 import { computeStudentReportScore, formatScoreDecimal } from '../utils/assessmentCalculation';
+import { isQuotaExhaustedNow } from '../services/firebaseSync';
 import {
   Scale,
   Save,
@@ -61,13 +62,16 @@ export const PengaturanBobotNilaiView: React.FC<PengaturanBobotNilaiViewProps> =
     normalizedCurrent.sasNotConductedPolicy ?? 'lingkup_materi_100'
   );
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [savedLocalOnly, setSavedLocalOnly] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const isDirtyRef = useRef(false);
 
   // Sample simulation inputs for Admin/Guru clarity
   const [sampleLmAvg, setSampleLmAvg] = useState<number>(85);
   const [sampleSasScore, setSampleSasScore] = useState<number>(80);
 
   useEffect(() => {
+    if (isDirtyRef.current) return;
     setLmWeight(normalizedCurrent.lingkupMateriWeightPercent ?? 70);
     setSasWeight(normalizedCurrent.sasWeightPercent ?? 30);
     setSasConducted(normalizedCurrent.sasConducted ?? true);
@@ -84,6 +88,7 @@ export const PengaturanBobotNilaiView: React.FC<PengaturanBobotNilaiViewProps> =
   const handleLmChange = (rawVal: number) => {
     if (!isAdmin) return;
     const clamped = clampPct(rawVal);
+    isDirtyRef.current = true;
     setLmWeight(clamped);
     setSasWeight(100 - clamped);
     setErrorMsg(null);
@@ -92,6 +97,7 @@ export const PengaturanBobotNilaiView: React.FC<PengaturanBobotNilaiViewProps> =
   const handleSasChange = (rawVal: number) => {
     if (!isAdmin) return;
     const clamped = clampPct(rawVal);
+    isDirtyRef.current = true;
     setSasWeight(clamped);
     setLmWeight(100 - clamped);
     setErrorMsg(null);
@@ -99,6 +105,7 @@ export const PengaturanBobotNilaiView: React.FC<PengaturanBobotNilaiViewProps> =
 
   const handleApplyPreset = (lm: number, sas: number) => {
     if (!isAdmin) return;
+    isDirtyRef.current = true;
     setLmWeight(lm);
     setSasWeight(sas);
     setErrorMsg(null);
@@ -113,6 +120,7 @@ export const PengaturanBobotNilaiView: React.FC<PengaturanBobotNilaiViewProps> =
       return;
     }
 
+    const isLocalMode = isQuotaExhaustedNow() || (typeof navigator !== 'undefined' && !navigator.onLine);
     const updated = normalizeAssessmentPolicy({
       ...normalizedCurrent,
       lingkupMateriWeightPercent: lmWeight,
@@ -127,8 +135,10 @@ export const PengaturanBobotNilaiView: React.FC<PengaturanBobotNilaiViewProps> =
       updatedBy: currentUser.name
     });
 
+    isDirtyRef.current = false;
     onSaveAssessmentPolicy(updated);
     setErrorMsg(null);
+    setSavedLocalOnly(isLocalMode);
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3500);
   };
@@ -229,9 +239,17 @@ export const PengaturanBobotNilaiView: React.FC<PengaturanBobotNilaiViewProps> =
           )}
 
           {saveSuccess && (
-            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>Pengaturan Bobot Nilai Rapor berhasil disimpan ke Firebase dan langsung berlaku di semua perangkat.</span>
+            <div className={`p-3.5 rounded-xl border font-semibold flex items-center gap-2 ${
+              savedLocalOnly
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            }`}>
+              <CheckCircle2 className={`w-4 h-4 shrink-0 ${savedLocalOnly ? 'text-amber-600' : 'text-emerald-600'}`} />
+              <span>
+                {savedLocalOnly
+                  ? 'Pengaturan Bobot Nilai Rapor tersimpan aman di penyimpanan lokal browser dan akan otomatis disinkronkan ke Cloud saat kuota pulih (~15.00 WIB).'
+                  : 'Pengaturan Bobot Nilai Rapor berhasil disimpan ke Firebase dan langsung berlaku di semua perangkat.'}
+              </span>
             </div>
           )}
 
@@ -360,7 +378,10 @@ export const PengaturanBobotNilaiView: React.FC<PengaturanBobotNilaiViewProps> =
                 <button
                   type="button"
                   disabled={!isAdmin}
-                  onClick={() => setSasConducted(true)}
+                  onClick={() => {
+                    isDirtyRef.current = true;
+                    setSasConducted(true);
+                  }}
                   className={`px-3 py-2 rounded-lg border font-bold text-xs transition cursor-pointer disabled:cursor-not-allowed ${
                     sasConducted
                       ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
@@ -372,7 +393,10 @@ export const PengaturanBobotNilaiView: React.FC<PengaturanBobotNilaiViewProps> =
                 <button
                   type="button"
                   disabled={!isAdmin}
-                  onClick={() => setSasConducted(false)}
+                  onClick={() => {
+                    isDirtyRef.current = true;
+                    setSasConducted(false);
+                  }}
                   className={`px-3 py-2 rounded-lg border font-bold text-xs transition cursor-pointer disabled:cursor-not-allowed ${
                     !sasConducted
                       ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
@@ -403,7 +427,10 @@ export const PengaturanBobotNilaiView: React.FC<PengaturanBobotNilaiViewProps> =
                       name="sasNotConductedPolicy"
                       disabled={!isAdmin}
                       checked={sasNotConductedPolicy === 'lingkup_materi_100'}
-                      onChange={() => setSasNotConductedPolicy('lingkup_materi_100')}
+                      onChange={() => {
+                        isDirtyRef.current = true;
+                        setSasNotConductedPolicy('lingkup_materi_100');
+                      }}
                       className="mt-0.5 text-amber-600"
                     />
                     <div>
@@ -428,7 +455,10 @@ export const PengaturanBobotNilaiView: React.FC<PengaturanBobotNilaiViewProps> =
                       name="sasNotConductedPolicy"
                       disabled={!isAdmin}
                       checked={sasNotConductedPolicy === 'keep_weight_mark_incomplete'}
-                      onChange={() => setSasNotConductedPolicy('keep_weight_mark_incomplete')}
+                      onChange={() => {
+                        isDirtyRef.current = true;
+                        setSasNotConductedPolicy('keep_weight_mark_incomplete');
+                      }}
                       className="mt-0.5 text-amber-600"
                     />
                     <div>

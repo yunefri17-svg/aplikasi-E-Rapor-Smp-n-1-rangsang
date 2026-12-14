@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Classroom,
   Student,
@@ -15,6 +15,7 @@ import { MenuId } from '../components/layout/Sidebar';
 import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
 import { sortClassrooms } from '../utils/classroomSort';
 import { getReportSubjectsForStudent } from '../utils/electiveSubjectHelper';
+import { isQuotaExhaustedNow } from '../services/firebaseSync';
 
 interface PengolahanRaporViewProps {
   classrooms: Classroom[];
@@ -60,7 +61,7 @@ export const PengolahanRaporView: React.FC<PengolahanRaporViewProps> = ({
     isWaliKelas && currentUser.classId ? currentUser.classId : sortedClassrooms[0]?.id || 'cls-vii-1'
   );
   const [activeStudentId, setActiveStudentId] = useState<string | null>(null);
-  const [saveToast, setSaveToast] = useState(false);
+  const [saveToast, setSaveToast] = useState<false | 'cloud' | 'local'>(false);
 
   // Security check: if Wali Kelas attempts to access another class
   const isUnauthorized = isWaliKelas && currentUser.classId && selectedClass !== currentUser.classId;
@@ -98,8 +99,40 @@ export const PengolahanRaporView: React.FC<PengolahanRaporViewProps> = ({
     return map;
   });
 
-  const getOrInitNote = (studentId: string): HomeroomNote => {
-    if (notesState[studentId]) return notesState[studentId];
+  const prevPeriodRef = useRef(`${selectedClass}::${academicYear}::${semester}`);
+  const dirtyStudentIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const periodKey = `${selectedClass}::${academicYear}::${semester}`;
+    const isPeriodChanged = prevPeriodRef.current !== periodKey;
+    if (isPeriodChanged) {
+      prevPeriodRef.current = periodKey;
+      dirtyStudentIdsRef.current.clear();
+    }
+
+    setNotesState((prev) => {
+      const remoteForPeriod: Record<string, HomeroomNote> = {};
+      homeroomNotes.forEach((hn) => {
+        if (hn.academicYear === academicYear && hn.semester === semester) {
+          remoteForPeriod[hn.studentId] = { ...hn };
+        }
+      });
+
+      if (isPeriodChanged) {
+        return remoteForPeriod;
+      }
+
+      const next: Record<string, HomeroomNote> = { ...remoteForPeriod };
+      dirtyStudentIdsRef.current.forEach((sid) => {
+        if (prev[sid]) {
+          next[sid] = prev[sid];
+        }
+      });
+      return next;
+    });
+  }, [homeroomNotes, selectedClass, academicYear, semester]);
+
+  const buildDefaultNote = (studentId: string): HomeroomNote => {
     const cleanYear = (academicYear || '').replace(/\//g, '_');
     return {
       id: `hn-${studentId}-${cleanYear}-${semester}`,
@@ -114,22 +147,36 @@ export const PengolahanRaporView: React.FC<PengolahanRaporViewProps> = ({
     };
   };
 
+  const getOrInitNote = (studentId: string): HomeroomNote => {
+    if (notesState[studentId]) return notesState[studentId];
+    return buildDefaultNote(studentId);
+  };
+
   const handleUpdateNote = (studentId: string, field: keyof HomeroomNote, val: any) => {
-    const cur = getOrInitNote(studentId);
-    setNotesState({
-      ...notesState,
-      [studentId]: {
-        ...cur,
-        [field]: val
-      }
+    dirtyStudentIdsRef.current.add(studentId);
+    setNotesState((prev) => {
+      const cur = prev[studentId] || buildDefaultNote(studentId);
+      return {
+        ...prev,
+        [studentId]: {
+          ...cur,
+          [field]: val
+        }
+      };
     });
   };
 
   const handleSaveAllNotes = () => {
-    const allNotes: HomeroomNote[] = classStudents.map((std) => getOrInitNote(std.id));
+    const now = new Date().toISOString();
+    const isLocalMode = isQuotaExhaustedNow() || (typeof navigator !== 'undefined' && !navigator.onLine);
+    const allNotes: HomeroomNote[] = classStudents.map((std) => ({
+      ...getOrInitNote(std.id),
+      updatedAt: now
+    }));
+    dirtyStudentIdsRef.current.clear();
     onSaveHomeroomNotes(allNotes);
-    setSaveToast(true);
-    setTimeout(() => setSaveToast(false), 3000);
+    setSaveToast(isLocalMode ? 'local' : 'cloud');
+    setTimeout(() => setSaveToast(false), 3500);
   };
 
   return (
@@ -147,9 +194,15 @@ export const PengolahanRaporView: React.FC<PengolahanRaporViewProps> = ({
 
         <div className="flex items-center gap-2">
           {saveToast && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold animate-in fade-in">
+            <div className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold animate-in fade-in ${
+              saveToast === 'local'
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+            }`}>
               <Check className="w-4 h-4" />
-              Catatan Wali Kelas Berhasil Disimpan!
+              {saveToast === 'local'
+                ? 'Catatan Wali Kelas Tersimpan Lokal (Otomatis ke Cloud saat kuota pulih)!'
+                : 'Catatan Wali Kelas Berhasil Disimpan!'}
             </div>
           )}
 

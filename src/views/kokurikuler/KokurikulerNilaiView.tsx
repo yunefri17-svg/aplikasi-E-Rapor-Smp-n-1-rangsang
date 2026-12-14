@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Classroom,
   KokurikulerAchievementLevel,
@@ -228,10 +228,17 @@ export const KokurikulerNilaiView: React.FC<KokurikulerNilaiViewProps> = ({
   const [bulkSubId, setBulkSubId] = useState<string>('');
   const [bulkLevel, setBulkLevel] = useState<KokurikulerAchievementLevel>('Cakap');
   const [isSavingScores, setIsSavingScores] = useState(false);
+  const prevScoreContextRef = useRef<string>('');
 
   useEffect(() => {
-    setDraftScores({});
-    setFeedback(null);
+    const ctxKey = `${selectedGroup?.id || ''}::${selectedActivity?.id || ''}::${academicYear}::${semester}`;
+    if (prevScoreContextRef.current && prevScoreContextRef.current !== ctxKey) {
+      setDraftScores({});
+      setFeedback(null);
+    }
+    if (selectedGroup?.id && selectedActivity?.id) {
+      prevScoreContextRef.current = ctxKey;
+    }
   }, [selectedGroup?.id, selectedActivity?.id, academicYear, semester]);
 
   useEffect(() => {
@@ -505,9 +512,16 @@ export const KokurikulerNilaiView: React.FC<KokurikulerNilaiViewProps> = ({
     Record<string, { text: string; status: KokurikulerDescriptionStatus; warning?: string; isAuto?: boolean }>
   >({});
   const [isSavingDescriptions, setIsSavingDescriptions] = useState(false);
+  const prevDescContextRef = useRef<string>('');
 
   useEffect(() => {
-    setDraftDescriptions({});
+    const ctxKey = `${selectedGroup?.id || ''}::${selectedActivity?.id || ''}::${academicYear}::${semester}`;
+    if (prevDescContextRef.current && prevDescContextRef.current !== ctxKey) {
+      setDraftDescriptions({});
+    }
+    if (selectedGroup?.id && selectedActivity?.id) {
+      prevDescContextRef.current = ctxKey;
+    }
   }, [selectedGroup?.id, selectedActivity?.id, academicYear, semester]);
 
   const savedDescLookup = useMemo(() => {

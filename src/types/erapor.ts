@@ -66,6 +66,7 @@ export interface User {
   activeDutyMode?: DutyMode; // For teachers with dual roles (Wali Kelas + Guru Mapel)
   firebaseUid?: string;
   authVerificationStatus?: AuthVerificationStatus;
+  updatedAt?: string;
 }
 
 export interface TeachingAssignment {
@@ -109,6 +110,8 @@ export interface SchoolProfile {
   schoolLogo?: string;
   tutwuriLogo?: string;
   autoAcademicYear?: boolean; // If true, automatically advances academic year each year
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface Teacher {
@@ -126,6 +129,7 @@ export interface Teacher {
   subjectsTaught: string[]; // Subject IDs
   isHomeroom: boolean;
   homeroomClassId?: string;
+  updatedAt?: string;
 }
 
 export interface Student {
@@ -158,6 +162,7 @@ export interface Student {
   guardianPhone?: string; // Nomor telepon wali
   guardianJob?: string; // Pekerjaan wali
   photoUrl?: string; // Pas foto siswa
+  updatedAt?: string;
 }
 
 export interface Classroom {
@@ -168,6 +173,7 @@ export interface Classroom {
   homeroomTeacherId: string;
   roomNumber: string;
   capacity: number;
+  updatedAt?: string;
 }
 
 export interface Subject {
@@ -179,6 +185,7 @@ export interface Subject {
   excludedFromOfficialTranscript?: boolean;
   orderIndex: number;
   kkm: number; // for K13 or passing standard reference (e.g. 75)
+  updatedAt?: string;
 }
 
 export interface Curriculum {
@@ -190,6 +197,7 @@ export interface Curriculum {
   formatifWeight: number; // e.g. 50
   sumatifWeight: number; // e.g. 50
   passingCriteria: number; // 75
+  updatedAt?: string;
 }
 
 export interface LearningObjective {
@@ -505,6 +513,7 @@ export interface SubjectFinalScoreConfig {
   method: FinalScoreMethod;
   tpWeights?: Record<string, number>; // tpId -> weight
   sasWeight?: number; // Weight for Summative Akhir Semester
+  updatedAt?: string;
 }
 
 export type SasNotConductedPolicy = 'lingkup_materi_100' | 'keep_weight_mark_incomplete';
@@ -569,6 +578,7 @@ export interface StudentMutation {
   letterNumber?: string; // Nomor Surat Keterangan Pindah
   notes?: string;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface StudentAchievement {
@@ -586,6 +596,7 @@ export interface StudentAchievement {
   certificateNumber?: string;
   notes?: string;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface KokurikulerProject {
@@ -600,6 +611,7 @@ export interface KokurikulerProject {
   facilitatorName?: string;
   notes?: string;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 // ============================================================================

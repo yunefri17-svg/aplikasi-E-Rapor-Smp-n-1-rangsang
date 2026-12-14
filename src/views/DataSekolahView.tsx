@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { SchoolProfile, User } from '../types/erapor';
+import { isQuotaExhaustedNow } from '../services/firebaseSync';
 import { School, Save, RotateCcw, Check, Building2, MapPin, Mail, Phone, Globe, UserCheck, Calendar } from 'lucide-react';
 
 interface DataSekolahViewProps {
@@ -15,12 +16,28 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
 }) => {
   const [form, setForm] = useState<SchoolProfile>({ ...school });
   const [isSaved, setIsSaved] = useState(false);
+  const [savedLocalOnly, setSavedLocalOnly] = useState(false);
+  const isDirtyRef = useRef(false);
+
+  useEffect(() => {
+    if (!isDirtyRef.current) {
+      setForm({ ...school });
+    }
+  }, [school]);
+
+  const updateForm = (patch: Partial<SchoolProfile>) => {
+    isDirtyRef.current = true;
+    setForm((prev) => ({ ...prev, ...patch }));
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const isLocalMode = isQuotaExhaustedNow() || (typeof navigator !== 'undefined' && !navigator.onLine);
+    isDirtyRef.current = false;
     onSave(form);
+    setSavedLocalOnly(isLocalMode);
     setIsSaved(true);
-    setTimeout(() => setIsSaved(false), 3000);
+    setTimeout(() => setIsSaved(false), 3500);
   };
 
   return (
@@ -37,9 +54,15 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
         </div>
 
         {isSaved && (
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold animate-in fade-in">
+          <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold animate-in fade-in ${
+            savedLocalOnly
+              ? 'bg-amber-50 text-amber-800 border-amber-200'
+              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+          }`}>
             <Check className="w-4 h-4" />
-            Data Profil Sekolah Berhasil Disimpan!
+            {savedLocalOnly
+              ? 'Profil Sekolah Tersimpan Lokal (Otomatis ke Cloud saat kuota pulih)!'
+              : 'Data Profil Sekolah Berhasil Disimpan!'}
           </div>
         )}
       </div>
@@ -58,7 +81,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.npsn}
-                onChange={(e) => setForm({ ...form, npsn: e.target.value })}
+                onChange={(e) => updateForm({npsn: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 bg-slate-50/50"
                 required
               />
@@ -70,7 +93,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
                 type="text"
                 value={form.nss || ''}
                 placeholder="201040101001"
-                onChange={(e) => setForm({ ...form, nss: e.target.value })}
+                onChange={(e) => updateForm({nss: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -80,7 +103,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                onChange={(e) => updateForm({name: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-bold"
                 required
               />
@@ -90,7 +113,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <label className="block font-semibold text-slate-700 mb-1">Jenjang Pendidikan</label>
               <select
                 value={form.jenjang}
-                onChange={(e) => setForm({ ...form, jenjang: e.target.value as any })}
+                onChange={(e) => updateForm({jenjang: e.target.value as any })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
               >
                 <option value="SMP">SMP (Sekolah Menengah Pertama)</option>
@@ -101,7 +124,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <label className="block font-semibold text-slate-700 mb-1">Status Sekolah</label>
               <select
                 value={form.status}
-                onChange={(e) => setForm({ ...form, status: e.target.value as any })}
+                onChange={(e) => updateForm({status: e.target.value as any })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
               >
                 <option value="Negeri">Negeri</option>
@@ -114,7 +137,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.postalCode}
-                onChange={(e) => setForm({ ...form, postalCode: e.target.value })}
+                onChange={(e) => updateForm({postalCode: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -134,7 +157,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.address}
-                onChange={(e) => setForm({ ...form, address: e.target.value })}
+                onChange={(e) => updateForm({address: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                 required
               />
@@ -145,7 +168,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.desa}
-                onChange={(e) => setForm({ ...form, desa: e.target.value })}
+                onChange={(e) => updateForm({desa: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                 required
               />
@@ -156,7 +179,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.kecamatan}
-                onChange={(e) => setForm({ ...form, kecamatan: e.target.value })}
+                onChange={(e) => updateForm({kecamatan: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                 required
               />
@@ -167,7 +190,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.kabupaten}
-                onChange={(e) => setForm({ ...form, kabupaten: e.target.value })}
+                onChange={(e) => updateForm({kabupaten: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                 required
               />
@@ -178,7 +201,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.provinsi}
-                onChange={(e) => setForm({ ...form, provinsi: e.target.value })}
+                onChange={(e) => updateForm({provinsi: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                 required
               />
@@ -199,7 +222,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="email"
                 value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                onChange={(e) => updateForm({email: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -209,7 +232,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                onChange={(e) => updateForm({phone: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -219,7 +242,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.website}
-                onChange={(e) => setForm({ ...form, website: e.target.value })}
+                onChange={(e) => updateForm({website: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -239,7 +262,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.headmasterName}
-                onChange={(e) => setForm({ ...form, headmasterName: e.target.value })}
+                onChange={(e) => updateForm({headmasterName: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-bold"
                 required
               />
@@ -250,7 +273,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.headmasterNip}
-                onChange={(e) => setForm({ ...form, headmasterNip: e.target.value })}
+                onChange={(e) => updateForm({headmasterNip: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                 required
               />
@@ -261,7 +284,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.reportPlace}
-                onChange={(e) => setForm({ ...form, reportPlace: e.target.value })}
+                onChange={(e) => updateForm({reportPlace: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                 placeholder="Contoh: Tanjung Samak"
                 required
@@ -273,7 +296,7 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
               <input
                 type="text"
                 value={form.reportDate}
-                onChange={(e) => setForm({ ...form, reportDate: e.target.value })}
+                onChange={(e) => updateForm({reportDate: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                 placeholder="Contoh: 20 Desember 2024"
                 required
@@ -286,7 +309,10 @@ export const DataSekolahView: React.FC<DataSekolahViewProps> = ({
         <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200">
           <button
             type="button"
-            onClick={() => setForm({ ...school })}
+            onClick={() => {
+              isDirtyRef.current = false;
+              setForm({ ...school });
+            }}
             className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 font-semibold text-xs flex items-center gap-2 transition"
           >
             <RotateCcw className="w-3.5 h-3.5" />

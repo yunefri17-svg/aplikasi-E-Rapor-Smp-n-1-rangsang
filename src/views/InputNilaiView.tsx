@@ -69,6 +69,7 @@ import {
   normalizeAcademicYearValue,
   normalizeSemesterValue
 } from '../utils/electiveSubjectHelper';
+import { isQuotaExhaustedNow } from '../services/firebaseSync';
 
 interface InputNilaiViewProps {
   schoolName?: string;
@@ -1057,6 +1058,7 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
           updatedBy: currentUser.name
         }
       });
+      dirtyScoreIdsRef.current = { ...dirtyScoreIdsRef.current, [studentId]: true };
       setDirtyScoreStudentIds((prev) => ({ ...prev, [studentId]: true }));
       return;
     }
@@ -1078,6 +1080,7 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
         updatedBy: currentUser.name
       }
     });
+    dirtyScoreIdsRef.current = { ...dirtyScoreIdsRef.current, [studentId]: true };
     setDirtyScoreStudentIds((prev) => ({ ...prev, [studentId]: true }));
   };
 
@@ -1123,6 +1126,7 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
         selectedImprovementTpIds: nextImp
       }
     });
+    checklistDirtyIdsRef.current = { ...checklistDirtyIdsRef.current, [studentId]: true };
     setChecklistDirtyIds((prev) => ({ ...prev, [studentId]: true }));
   };
 
@@ -1148,6 +1152,7 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
         selectedImprovementTpIds: suggested.improvementTpIds
       }
     });
+    checklistDirtyIdsRef.current = { ...checklistDirtyIdsRef.current, [studentId]: true };
     setChecklistDirtyIds((prev) => ({ ...prev, [studentId]: true }));
   };
 
@@ -1178,6 +1183,7 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
     });
 
     setLocalScores(next);
+    checklistDirtyIdsRef.current = nextDirty;
     setChecklistDirtyIds(nextDirty);
     setSyncSuccessMessage(
       applied > 0
@@ -1541,6 +1547,7 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
       updatedById: currentUser.id
     };
 
+    delete checklistDirtyIdsRef.current[editModalStudentId];
     setLocalScores({
       ...localScores,
       [editModalStudentId]: updatedRecord
@@ -1729,7 +1736,9 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
           {saveSuccess && (
             <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold animate-in fade-in">
               <Check className="w-4 h-4" />
-              Data Nilai &amp; Deskripsi Tersimpan!
+              {isQuotaExhaustedNow()
+                ? 'Nilai, Checklist TP & Deskripsi Tersimpan di Browser (Siap Sinkron ~15.00 WIB)!'
+                : 'Data Nilai & Deskripsi Tersimpan!'}
             </div>
           )}
 
@@ -2757,7 +2766,7 @@ export const InputNilaiView: React.FC<InputNilaiViewProps> = ({
                 className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1.5"
               >
                 <Save className="w-3.5 h-3.5" />
-                Simpan Edit ke Firebase
+                Simpan Edit Deskripsi
               </button>
               <button
                 onClick={() => handleSaveManualEditModal(true)}

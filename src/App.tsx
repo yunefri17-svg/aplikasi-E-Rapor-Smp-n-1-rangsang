@@ -54,7 +54,7 @@ import {
   AuthSessionContext,
   SaveOperationResult
 } from './types/erapor';
-import { Calendar, AlertTriangle, CheckCircle2, X } from 'lucide-react';
+import { Calendar, AlertTriangle, CheckCircle2, X, HardDrive, RefreshCw } from 'lucide-react';
 import {
   getAvailableAcademicYears,
   getCurrentSystemAcademicYear,
@@ -104,6 +104,7 @@ import {
   wipeFirestoreMasterCollections,
   wipeFirestoreScoresCollections,
   testFirestoreConnection,
+  isQuotaExhaustedNow,
   isReadQuotaExhaustedNow,
   subscribeToSyncState,
   listenToFirestoreRealtime,
@@ -125,7 +126,9 @@ import {
   bumpCloudAppStateMeta,
   markPendingMasterCollection,
   clearPendingMasterCollection,
-  hasPendingMasterCollection
+  hasPendingMasterCollection,
+  hasQuotaDayRolledOver,
+  syncPendingTombstonesAndDeletesDirect
 } from './services/firebaseSync';
 import {
   mergePreservingLocalRecords,
@@ -169,7 +172,8 @@ import { LoginView } from './views/LoginView';
 import {
   getSavedSessionUserId,
   getSavedAuthSessionContext,
-  logoutUser
+  logoutUser,
+  sanitizeUserForPublicProfile
 } from './services/authService';
 import { SecurityAccessDenied } from './components/SecurityAccessDenied';
 
@@ -268,18 +272,23 @@ export default function App() {
       const sem = parts[1] as 'Ganjil' | 'Genap';
       if (yr && (sem === 'Ganjil' || sem === 'Genap')) {
         if (db.schoolProfile.activeAcademicYear !== yr || db.schoolProfile.activeSemester !== sem) {
-          const updatedProfile = {
+          const updatedProfile: SchoolProfile = {
             ...db.schoolProfile,
             activeAcademicYear: yr,
-            activeSemester: sem
+            activeSemester: sem,
+            updatedAt: new Date().toISOString(),
+            updatedBy: user.name
           };
+          markPendingMasterCollection('schools');
           updateDbAndSave(
             (prev) => ({
               ...prev,
               schoolProfile: {
                 ...prev.schoolProfile,
                 activeAcademicYear: yr,
-                activeSemester: sem
+                activeSemester: sem,
+                updatedAt: updatedProfile.updatedAt,
+                updatedBy: user.name
               }
             }),
             false,
@@ -426,30 +435,153 @@ export default function App() {
     const isNewRemoteClearEvent = Boolean(remoteClearedAt && remoteClearedAt !== prevClearedAt);
     const effectiveClearedAt = isNewRemoteClearEvent ? remoteClearedAt : undefined;
 
+    const pickLatestSchoolProfile = (local: SchoolProfile, remote?: SchoolProfile): SchoolProfile => {
+      if (!remote) return local;
+      if (hasPendingMasterCollection('schools')) return local;
+      const localTs = local?.updatedAt ? new Date(local.updatedAt).getTime() : 0;
+      const remoteTs = remote?.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
+      if (localTs > 0 && (remoteTs === 0 || localTs > remoteTs)) return local;
+      return remote;
+    };
+
+    const pickLatestAssessmentPolicy = (): AssessmentPolicyConfig => {
+      const localPolicy = normalizeAssessmentPolicy(prev.assessmentPolicy);
+      if (!remoteData.assessmentPolicy) return localPolicy;
+      if (isNewRemoteClearEvent) return normalizedRemotePolicy;
+      if (hasPendingMasterCollection('assessment_policy')) return localPolicy;
+      const localTs = localPolicy.updatedAt ? new Date(localPolicy.updatedAt).getTime() : 0;
+      const remoteTs = normalizedRemotePolicy.updatedAt
+        ? new Date(normalizedRemotePolicy.updatedAt).getTime()
+        : 0;
+      if (localTs > remoteTs) return localPolicy;
+      return normalizedRemotePolicy;
+    };
+
+    const mergedStudents = mergePreservingLocalRecords(
+      prev.students,
+      remoteData.students !== undefined ? cleanRemoteStudents : undefined,
+      {
+        isDeleted: (id) => isEntityDeleted('students', id),
+        preserveLocalOnlyIf: (s) => hasPendingMasterCollection('students') || Boolean(s?.updatedAt)
+      }
+    );
+
+    const mergedTeachers = mergePreservingLocalRecords(
+      prev.teachers,
+      remoteData.teachers !== undefined ? cleanRemoteTeachers : undefined,
+      {
+        isDeleted: (id) => isEntityDeleted('teachers', id),
+        preserveLocalOnlyIf: (t) => hasPendingMasterCollection('teachers') || Boolean(t?.updatedAt)
+      }
+    );
+
+    const mergedClassrooms = sortClassrooms(
+      mergePreservingLocalRecords(
+        prev.classrooms,
+        remoteData.classrooms !== undefined ? cleanRemoteClassrooms : undefined,
+        {
+          isDeleted: (id) => isEntityDeleted('classrooms', id),
+          preserveLocalOnlyIf: (c) => hasPendingMasterCollection('classrooms') || Boolean(c?.updatedAt)
+        }
+      )
+    );
+
+    const mergedSubjects = ensureElectiveCodingSubject(
+      mergePreservingLocalRecords(
+        prev.subjects,
+        remoteData.subjects !== undefined ? cleanRemoteSubjects : undefined,
+        {
+          isDeleted: (id) => isEntityDeleted('subjects', id),
+          preserveLocalOnlyIf: (sub) => hasPendingMasterCollection('subjects') || Boolean(sub?.updatedAt)
+        }
+      ),
+      (id) => isEntityDeleted('subjects', id)
+    );
+
+    const mergedCurricula = mergePreservingLocalRecords(
+      prev.curricula,
+      remoteData.curricula !== undefined && remoteData.curricula.length > 0 ? remoteData.curricula : undefined,
+      {
+        preserveLocalOnlyIf: (c) => hasPendingMasterCollection('curricula') || Boolean(c?.updatedAt)
+      }
+    );
+
+    const mergedAssignments = mergePreservingLocalRecords(
+      prev.teachingAssignments || [],
+      remoteData.teachingAssignments !== undefined ? remoteData.teachingAssignments : undefined,
+      {
+        isDeleted: (id) => isEntityDeleted('teaching_assignments', id),
+        preserveLocalOnlyIf: (ta) =>
+          hasPendingMasterCollection('teaching_assignments') || Boolean(ta?.updatedAt)
+      }
+    ).filter(
+      (ta) =>
+        ta &&
+        !isEntityDeleted('teaching_assignments', ta.id) &&
+        !isEntityDeleted('teachers', ta.teacherId)
+    );
+
+    const mergedUsers = ensureConfiguredAdminUsers(
+      mergePreservingLocalRecords(
+        prev.users || [],
+        remoteData.users !== undefined ? remoteData.users : undefined,
+        {
+          isDeleted: (id) => isEntityDeleted('users', id),
+          preserveLocalOnlyIf: (u) => hasPendingMasterCollection('users') || Boolean(u?.updatedAt)
+        }
+      ).filter(
+        (u) =>
+          u &&
+          !isEntityDeleted('users', u.id) &&
+          (!u.teacherId || !isEntityDeleted('teachers', u.teacherId))
+      ),
+      (id) => isEntityDeleted('users', id)
+    );
+
+    const mergedAcademicYears = mergePreservingLocalRecords(
+      prev.academicYears || [],
+      remoteData.academicYears !== undefined ? remoteData.academicYears : undefined,
+      {
+        isDeleted: (id) => isEntityDeleted('academic_years', id),
+        preserveLocalOnlyIf: (ay) => hasPendingMasterCollection('academic_years') || Boolean(ay?.updatedAt)
+      }
+    );
+
+    const mergedMutations = mergePreservingLocalRecords(
+      prev.studentMutations || [],
+      remoteData.studentMutations !== undefined ? remoteData.studentMutations : undefined,
+      {
+        isDeleted: (id) => isEntityDeleted('student_mutations', id),
+        preserveLocalOnlyIf: (m) => hasPendingMasterCollection('student_mutations') || Boolean(m?.updatedAt)
+      }
+    );
+
+    const mergedAchievements = mergePreservingLocalRecords(
+      prev.studentAchievements || [],
+      remoteData.studentAchievements !== undefined ? remoteData.studentAchievements : undefined,
+      {
+        isDeleted: (id) => isEntityDeleted('student_achievements', id),
+        preserveLocalOnlyIf: (a) => hasPendingMasterCollection('student_achievements') || Boolean(a?.updatedAt)
+      }
+    );
+
+    const mergedKokurikulerProjects = mergePreservingLocalRecords(
+      prev.kokurikulerProjects || [],
+      remoteData.kokurikulerProjects !== undefined ? remoteData.kokurikulerProjects : undefined,
+      {
+        isDeleted: (id) => isEntityDeleted('kokurikuler_projects', id),
+        preserveLocalOnlyIf: (kp) => hasPendingMasterCollection('kokurikuler_projects') || Boolean(kp?.updatedAt)
+      }
+    );
+
     const merged: AppDatabase = {
       ...prev,
-      schoolProfile: remoteData.schoolProfile || prev.schoolProfile,
-      students:
-        remoteData.students !== undefined
-          ? cleanRemoteStudents
-          : prev.students.filter((s) => !isEntityDeleted('students', s.id)),
-      teachers:
-        remoteData.teachers !== undefined
-          ? cleanRemoteTeachers
-          : prev.teachers.filter((t) => !isEntityDeleted('teachers', t.id)),
-      classrooms: sortClassrooms(
-        remoteData.classrooms !== undefined
-          ? cleanRemoteClassrooms
-          : prev.classrooms.filter((c) => !isEntityDeleted('classrooms', c.id))
-      ),
-      subjects: ensureElectiveCodingSubject(
-        remoteData.subjects !== undefined
-          ? cleanRemoteSubjects
-          : prev.subjects.filter((sub) => !isEntityDeleted('subjects', sub.id)),
-        (id) => isEntityDeleted('subjects', id)
-      ),
-      curricula:
-        remoteData.curricula && remoteData.curricula.length > 0 ? remoteData.curricula : prev.curricula,
+      schoolProfile: pickLatestSchoolProfile(prev.schoolProfile, remoteData.schoolProfile),
+      students: mergedStudents,
+      teachers: mergedTeachers,
+      classrooms: mergedClassrooms,
+      subjects: mergedSubjects,
+      curricula: mergedCurricula,
       learningObjectives: mergePreservingLocalRecords(
         prev.learningObjectives,
         remoteData.learningObjectives !== undefined ? cleanRemoteObjectives : undefined,
@@ -469,24 +601,12 @@ export default function App() {
       homeroomNotes: mergePreservingLocalRecords(prev.homeroomNotes, remoteData.homeroomNotes, {
         scoresClearedAt: effectiveClearedAt
       }),
-      teachingAssignments: (remoteData.teachingAssignments !== undefined
-        ? remoteData.teachingAssignments
-        : prev.teachingAssignments || []
-      ).filter(
-        (ta) =>
-          ta &&
-          !isEntityDeleted('teaching_assignments', ta.id) &&
-          !isEntityDeleted('teachers', ta.teacherId)
-      ),
-      users: ensureConfiguredAdminUsers(
-        (remoteData.users !== undefined ? remoteData.users : prev.users || []).filter(
-          (u) =>
-            u &&
-            !isEntityDeleted('users', u.id) &&
-            (!u.teacherId || !isEntityDeleted('teachers', u.teacherId))
-        ),
-        (id) => isEntityDeleted('users', id)
-      ),
+      teachingAssignments: mergedAssignments,
+      users: mergedUsers,
+      academicYears: mergedAcademicYears,
+      studentMutations: mergedMutations,
+      studentAchievements: mergedAchievements,
+      kokurikulerProjects: mergedKokurikulerProjects,
       formativeAssessments: mergePreservingLocalRecords(
         prev.formativeAssessments,
         remoteData.formativeAssessments,
@@ -532,7 +652,7 @@ export default function App() {
         remoteData.extracurriculars,
         {
           isDeleted: (id) => isEntityDeleted('extracurriculars', id),
-          preserveLocalOnlyIf: (e) => Boolean(e.updatedAt)
+          preserveLocalOnlyIf: (e) => hasPendingMasterCollection('extracurriculars') || Boolean(e.updatedAt)
         }
       ),
       studentExtracurriculars: mergePreservingLocalRecords(
@@ -547,14 +667,16 @@ export default function App() {
         prev.kokurikulerDimensions || [],
         remoteData.kokurikulerDimensions,
         {
-          preserveLocalOnlyIf: (d) => Boolean(d.updatedAt)
+          preserveLocalOnlyIf: (d) =>
+            hasPendingMasterCollection('kokurikuler_dimensions') || Boolean(d.updatedAt)
         }
       ),
       kokurikulerThemes: mergePreservingLocalRecords(
         prev.kokurikulerThemes || [],
         remoteData.kokurikulerThemes,
         {
-          preserveLocalOnlyIf: (t) => Boolean(t.updatedAt)
+          preserveLocalOnlyIf: (t) =>
+            hasPendingMasterCollection('kokurikuler_themes') || Boolean(t.updatedAt)
         }
       ),
       kokurikulerGroups: mergePreservingLocalRecords(
@@ -589,19 +711,26 @@ export default function App() {
           scoresClearedAt: effectiveClearedAt
         }
       ),
-      descriptionBank: mergeDescriptionBankWithDefaults(
-        remoteData.descriptionBank && remoteData.descriptionBank.length > 0
-          ? remoteData.descriptionBank
-          : prev.descriptionBank
-      ),
-      assessmentPolicy: normalizedRemotePolicy
+      descriptionBank: hasPendingMasterCollection('description_bank')
+        ? mergeDescriptionBankWithDefaults(prev.descriptionBank)
+        : mergeDescriptionBankWithDefaults(
+            remoteData.descriptionBank && remoteData.descriptionBank.length > 0
+              ? remoteData.descriptionBank
+              : prev.descriptionBank
+          ),
+      assessmentPolicy: pickLatestAssessmentPolicy()
     };
 
     const hasMergedScoreData =
       merged.scores.length > 0 ||
       merged.formativeAssessments.length > 0 ||
       merged.summativeAssessments.length > 0 ||
-      (merged.dailyAssessments?.length || 0) > 0;
+      (merged.dailyAssessments?.length || 0) > 0 ||
+      (merged.kokurikulerScores?.length || 0) > 0 ||
+      (merged.kokurikulerDescriptions?.length || 0) > 0 ||
+      merged.attendance.length > 0 ||
+      merged.studentExtracurriculars.length > 0 ||
+      merged.homeroomNotes.length > 0;
     if (hasMergedScoreData) {
       setScoresClearedLocally(false);
     } else if (isNewRemoteClearEvent) {
@@ -645,6 +774,23 @@ export default function App() {
           'kokurikulerDescriptions'
         ]);
 
+        const masterPendingCollByKey: Partial<Record<keyof AppDatabase, string>> = {
+          students: 'students',
+          teachers: 'teachers',
+          classrooms: 'classrooms',
+          subjects: 'subjects',
+          curricula: 'curricula',
+          teachingAssignments: 'teaching_assignments',
+          users: 'users',
+          extracurriculars: 'extracurriculars',
+          academicYears: 'academic_years',
+          studentMutations: 'student_mutations',
+          studentAchievements: 'student_achievements',
+          kokurikulerProjects: 'kokurikuler_projects',
+          kokurikulerDimensions: 'kokurikuler_dimensions',
+          kokurikulerThemes: 'kokurikuler_themes'
+        };
+
         const mergeList = (key: keyof AppDatabase, incoming: any[] | undefined) => {
           if (incoming === undefined) return;
           const currentList = ((prev[key] as any[]) || []).slice();
@@ -653,6 +799,8 @@ export default function App() {
           const validIncoming = incoming.filter((item) => {
             if (!item || !item.id) return false;
             if (isEntityDeleted(key as string, item.id)) return false;
+            const pendingColl = masterPendingCollByKey[key];
+            if (pendingColl && isEntityDeleted(pendingColl, item.id)) return false;
             if (key === 'learningObjectives' && isEntityDeleted('assessments', item.id)) return false;
             if (key === 'learningChapters' && isEntityDeleted('summative_chapters', item.id)) return false;
             if (key === 'summativePlans' && isEntityDeleted('summative_plans', item.id)) return false;
@@ -660,9 +808,16 @@ export default function App() {
           });
 
           if (key === 'classrooms') {
-            const sorted = sortClassrooms(validIncoming);
-            if (JSON.stringify(currentList) !== JSON.stringify(sorted)) {
-              (updated as any).classrooms = sorted;
+            const pendingColl = 'classrooms';
+            const mergedClassrooms = sortClassrooms(
+              mergePreservingLocalRecords(currentList, validIncoming, {
+                isDeleted: (id) => isEntityDeleted(pendingColl, id),
+                preserveLocalOnlyIf: (c: any) =>
+                  hasPendingMasterCollection(pendingColl) || Boolean(c?.updatedAt)
+              })
+            );
+            if (JSON.stringify(currentList) !== JSON.stringify(mergedClassrooms)) {
+              (updated as any).classrooms = mergedClassrooms;
               changed = true;
             }
             return;
@@ -684,11 +839,13 @@ export default function App() {
             return;
           }
 
-          if (scoreProtectedKeys.has(key)) {
+          if (scoreProtectedKeys.has(key) || masterPendingCollByKey[key]) {
+            const pendingColl = masterPendingCollByKey[key];
             const mergedSafe = mergePreservingLocalRecords(currentList, validIncoming, {
               keyFn: key === 'scores' ? scoreKey : undefined,
               isDeleted: (id) => {
                 if (isEntityDeleted(key as string, id)) return true;
+                if (pendingColl && isEntityDeleted(pendingColl, id)) return true;
                 if (key === 'learningObjectives' && isEntityDeleted('assessments', id)) return true;
                 if (key === 'learningChapters' && isEntityDeleted('summative_chapters', id)) return true;
                 if (key === 'summativePlans' && isEntityDeleted('summative_plans', id)) return true;
@@ -696,13 +853,14 @@ export default function App() {
               },
               removedIds: payload.removedDocIds?.[key as string],
               scoresClearedAt:
-                key === 'kktpConfigs' || key === 'learningObjectives'
+                pendingColl || key === 'kktpConfigs' || key === 'learningObjectives'
                   ? undefined
                   : effectiveClearedAt,
-              preserveLocalOnlyIf:
-                key === 'learningObjectives'
-                  ? (item: any) => Boolean(item?.updatedAt)
-                  : undefined
+              preserveLocalOnlyIf: pendingColl
+                ? (item: any) => hasPendingMasterCollection(pendingColl) || Boolean(item?.updatedAt)
+                : key === 'learningObjectives'
+                ? (item: any) => Boolean(item?.updatedAt)
+                : undefined
             });
             if (JSON.stringify(currentList) !== JSON.stringify(mergedSafe)) {
               (updated as any)[key] = mergedSafe;
@@ -737,8 +895,13 @@ export default function App() {
           const validIncomingSubjects = (payload.subjects || []).filter(
             (item) => item && item.id && !isEntityDeleted('subjects', item.id)
           );
+          const mergedSubjects = mergePreservingLocalRecords(prev.subjects || [], validIncomingSubjects, {
+            isDeleted: (id) => isEntityDeleted('subjects', id),
+            preserveLocalOnlyIf: (sub: any) =>
+              hasPendingMasterCollection('subjects') || Boolean(sub?.updatedAt)
+          });
           const ensuredSubjects = ensureElectiveCodingSubject(
-            validIncomingSubjects,
+            mergedSubjects,
             (id) => isEntityDeleted('subjects', id)
           );
           if (JSON.stringify(prev.subjects) !== JSON.stringify(ensuredSubjects)) {
@@ -753,9 +916,11 @@ export default function App() {
         mergeList('attendance', payload.attendance);
         mergeList('homeroomNotes', payload.homeroomNotes);
 
-        if (payload.schoolProfile && payload.schoolProfile.length > 0) {
+        if (payload.schoolProfile && payload.schoolProfile.length > 0 && !hasPendingMasterCollection('schools')) {
           const remoteSchool = payload.schoolProfile[0];
-          if (JSON.stringify(prev.schoolProfile) !== JSON.stringify(remoteSchool)) {
+          const localTs = prev.schoolProfile?.updatedAt ? new Date(prev.schoolProfile.updatedAt).getTime() : 0;
+          const remoteTs = remoteSchool?.updatedAt ? new Date(remoteSchool.updatedAt).getTime() : 0;
+          if (remoteTs >= localTs && JSON.stringify(prev.schoolProfile) !== JSON.stringify(remoteSchool)) {
             updated.schoolProfile = remoteSchool;
             changed = true;
           }
@@ -775,7 +940,7 @@ export default function App() {
         mergeList('kokurikulerDescriptions', payload.kokurikulerDescriptions);
         mergeList('dailyAssessments', payload.dailyAssessments);
 
-        if (payload.descriptionBank && payload.descriptionBank.length > 0) {
+        if (payload.descriptionBank && payload.descriptionBank.length > 0 && !hasPendingMasterCollection('description_bank')) {
           const mergedBank = mergeDescriptionBankWithDefaults(payload.descriptionBank);
           if (JSON.stringify(prev.descriptionBank) !== JSON.stringify(mergedBank)) {
             updated.descriptionBank = mergedBank;
@@ -790,7 +955,11 @@ export default function App() {
             setScoresClearedLocally(true);
             shouldRefreshNonRealtimeClearedCollections = true;
           }
-          if (JSON.stringify(prev.assessmentPolicy) !== JSON.stringify(normalizedPolicy)) {
+          const localTs = prev.assessmentPolicy?.updatedAt ? new Date(prev.assessmentPolicy.updatedAt).getTime() : 0;
+          const remoteTs = normalizedPolicy.updatedAt ? new Date(normalizedPolicy.updatedAt).getTime() : 0;
+          const allowOverwritePolicy =
+            isNewClearEvent || (!hasPendingMasterCollection('assessment_policy') && remoteTs >= localTs);
+          if (allowOverwritePolicy && JSON.stringify(prev.assessmentPolicy) !== JSON.stringify(normalizedPolicy)) {
             updated.assessmentPolicy = normalizedPolicy;
             changed = true;
           }
@@ -803,6 +972,7 @@ export default function App() {
                 if (remote) {
                   setDb((curr) => {
                     const refreshed = mergeRemoteDatabaseSafely(curr, remote);
+                    dbRef.current = refreshed;
                     saveDatabase(refreshed);
                     return refreshed;
                   });
@@ -814,6 +984,7 @@ export default function App() {
 
         if (changed) {
           const finalDb = syncUsersWithTeachers(updated);
+          dbRef.current = finalDb;
           saveDatabase(finalDb);
           return finalDb;
         }
@@ -838,6 +1009,7 @@ export default function App() {
           if (isMounted && cached) {
             setDb((prev) => {
               const recovered = mergeRemoteDatabaseSafely(prev, cached);
+              dbRef.current = recovered;
               saveDatabase(recovered);
               return recovered;
             });
@@ -958,6 +1130,7 @@ export default function App() {
             });
 
             saveDatabase(cleaned);
+            dbRef.current = cleaned;
 
             if (!conn.writeQuotaExceeded) {
               // Ensure Koding dan Kecerdasan Artifisial subject is persisted in Firestore once if not yet present
@@ -1011,8 +1184,25 @@ export default function App() {
     };
 
     initCloud();
+
+    const handleOnlineRecovery = () => {
+      if (!isMounted) return;
+      handleReconnect().catch(() => {});
+    };
+    window.addEventListener('online', handleOnlineRecovery);
+
+    // Check every 3 minutes if Pacific quota day rolled over (~15:00 WIB) so open browser sessions auto-sync
+    const rolloverInterval = window.setInterval(() => {
+      if (!isMounted) return;
+      if (hasQuotaDayRolledOver()) {
+        handleReconnect().catch(() => {});
+      }
+    }, 180000);
+
     return () => {
       isMounted = false;
+      window.removeEventListener('online', handleOnlineRecovery);
+      window.clearInterval(rolloverInterval);
       unsubscribeSync();
       if (realtimeUnsubRef.current) {
         realtimeUnsubRef.current();
@@ -1021,27 +1211,65 @@ export default function App() {
     };
   }, []);
 
-  // Persist DB helper (Instant local update + targeted or debounced Cloud sync)
+  // Persist DB helper (Synchronous local update + targeted or debounced Cloud sync)
   const updateDbAndSave = (
     updater: (prev: AppDatabase) => AppDatabase,
     skipCloudSync = false,
     syncHint?: { collection: string; id: string; data: any }
   ) => {
-    setDb((prev) => {
-      const next = updater(prev);
-      saveDatabase(next);
+    const next = updater(dbRef.current);
+    dbRef.current = next;
+    saveDatabase(next);
+    setDb(next);
 
-      if (!skipCloudSync) {
-        if (syncHint) {
-          // Surgical sync ONLY (1 write unit) — do NOT trigger full-database upload
-          surgicalSync(syncHint.collection, syncHint.id, syncHint.data).catch(() => {});
-        } else {
-          // Fallback: full sync (debounced)
-          queueAutoSyncToFirestore(next);
-        }
+    if (!skipCloudSync) {
+      if (syncHint) {
+        surgicalSync(syncHint.collection, syncHint.id, syncHint.data)
+          .then((res) => {
+            if (res.success) {
+              if (
+                syncHint.collection === 'schools' ||
+                syncHint.collection === 'teachers' ||
+                syncHint.collection === 'students' ||
+                syncHint.collection === 'classrooms' ||
+                syncHint.collection === 'subjects' ||
+                syncHint.collection === 'users' ||
+                syncHint.collection === 'curricula' ||
+                syncHint.collection === 'teaching_assignments'
+              ) {
+                clearPendingMasterCollection(syncHint.collection);
+              }
+            } else if (
+              syncHint.collection === 'schools' ||
+              syncHint.collection === 'teachers' ||
+              syncHint.collection === 'students' ||
+              syncHint.collection === 'classrooms' ||
+              syncHint.collection === 'subjects' ||
+              syncHint.collection === 'users' ||
+              syncHint.collection === 'curricula' ||
+              syncHint.collection === 'teaching_assignments'
+            ) {
+              markPendingMasterCollection(syncHint.collection);
+            }
+          })
+          .catch(() => {
+            if (
+              syncHint.collection === 'schools' ||
+              syncHint.collection === 'teachers' ||
+              syncHint.collection === 'students' ||
+              syncHint.collection === 'classrooms' ||
+              syncHint.collection === 'subjects' ||
+              syncHint.collection === 'users' ||
+              syncHint.collection === 'curricula' ||
+              syncHint.collection === 'teaching_assignments'
+            ) {
+              markPendingMasterCollection(syncHint.collection);
+            }
+          });
+      } else {
+        queueAutoSyncToFirestore(next);
       }
-      return next;
-    });
+    }
   };
 
   const pushUnsyncedScoreDeltas = async (
@@ -1175,6 +1403,117 @@ export default function App() {
     );
 
     let pushed = 0;
+
+    // 0. Sync any queued tombstones & pending doc deletions first
+    const deletedSynced = await syncPendingTombstonesAndDeletesDirect();
+    pushed += deletedSynced;
+
+    // 1. Sync pending school profile & master collections
+    let masterChanged = false;
+    const localSchoolTs = localDb.schoolProfile?.updatedAt
+      ? new Date(localDb.schoolProfile.updatedAt).getTime()
+      : 0;
+    const remoteSchoolTs = remoteData.schoolProfile?.updatedAt
+      ? new Date(remoteData.schoolProfile.updatedAt).getTime()
+      : 0;
+    if (
+      hasPendingMasterCollection('schools') ||
+      (localSchoolTs > 0 && localSchoolTs > remoteSchoolTs)
+    ) {
+      const res = await surgicalSync('schools', 'smpn1rangsang', localDb.schoolProfile);
+      if (res.success) {
+        pushed += 1;
+        clearPendingMasterCollection('schools');
+        masterChanged = true;
+      }
+    }
+
+    const pushMasterList = async <T extends { id: string; updatedAt?: string }>(
+      collName: string,
+      localList: T[],
+      remoteList: T[] | undefined,
+      options?: { isDeleted?: (id: string) => boolean }
+    ) => {
+      const pendingItems =
+        remoteList !== undefined
+          ? getUnsyncedLocalRecords(localList, remoteList, {
+              isDeleted: options?.isDeleted || ((id) => isEntityDeleted(collName, id)),
+              preserveLocalOnlyIf: (item) =>
+                hasPendingMasterCollection(collName) || Boolean(item?.updatedAt)
+            })
+          : hasPendingMasterCollection(collName)
+          ? localList.filter(
+              (item) =>
+                item &&
+                item.id &&
+                !(options?.isDeleted ? options.isDeleted(item.id) : isEntityDeleted(collName, item.id)) &&
+                (Boolean(item.updatedAt) ||
+                  collName === 'curricula' ||
+                  collName === 'academic_years' ||
+                  collName === 'student_mutations' ||
+                  collName === 'student_achievements' ||
+                  collName === 'kokurikuler_projects')
+            )
+          : [];
+      if (pendingItems.length > 0) {
+        const res = await saveBatchToFirestoreDirect(collName, pendingItems);
+        if (res.success) {
+          pushed += res.count || pendingItems.length;
+          clearPendingMasterCollection(collName);
+          masterChanged = true;
+          if (collName === 'users') {
+            const publicProfiles = pendingItems.map((u) => sanitizeUserForPublicProfile(u as unknown as User));
+            await saveBatchToFirestoreDirect('user_profiles', publicProfiles).catch(() => {});
+          }
+        }
+      } else if (hasPendingMasterCollection(collName)) {
+        clearPendingMasterCollection(collName);
+      }
+    };
+
+    await pushMasterList('students', localDb.students || [], remoteData.students);
+    await pushMasterList('teachers', localDb.teachers || [], remoteData.teachers);
+    await pushMasterList('classrooms', localDb.classrooms || [], remoteData.classrooms);
+    await pushMasterList('subjects', localDb.subjects || [], remoteData.subjects);
+    await pushMasterList('curricula', localDb.curricula || [], remoteData.curricula);
+    await pushMasterList(
+      'teaching_assignments',
+      localDb.teachingAssignments || [],
+      remoteData.teachingAssignments
+    );
+    await pushMasterList('users', localDb.users || [], remoteData.users);
+    await pushMasterList('academic_years', localDb.academicYears || [], remoteData.academicYears);
+    await pushMasterList('student_mutations', localDb.studentMutations || [], remoteData.studentMutations);
+    await pushMasterList('student_achievements', localDb.studentAchievements || [], remoteData.studentAchievements);
+    await pushMasterList('kokurikuler_projects', localDb.kokurikulerProjects || [], remoteData.kokurikulerProjects);
+
+    if (hasPendingMasterCollection('description_bank') && Array.isArray(localDb.descriptionBank)) {
+      const res = await saveDescriptionBankDirect(localDb.descriptionBank, currentUser?.name);
+      if (res.success) {
+        pushed += 1;
+        clearPendingMasterCollection('description_bank');
+        masterChanged = true;
+      }
+    }
+
+    const localPolicyTs = localDb.assessmentPolicy?.updatedAt
+      ? new Date(localDb.assessmentPolicy.updatedAt).getTime()
+      : 0;
+    const remotePolicyTs = remoteData.assessmentPolicy?.updatedAt
+      ? new Date(remoteData.assessmentPolicy.updatedAt).getTime()
+      : 0;
+    if (
+      localDb.assessmentPolicy &&
+      (hasPendingMasterCollection('assessment_policy') ||
+        (localPolicyTs > 0 && localPolicyTs > remotePolicyTs))
+    ) {
+      const res = await saveAssessmentPolicyDirect(localDb.assessmentPolicy);
+      if (res.success) {
+        pushed += 1;
+        clearPendingMasterCollection('assessment_policy');
+      }
+    }
+
     if (pendingObjectives.length > 0) {
       const res = await saveBatchToFirestoreDirect('assessments', pendingObjectives);
       if (res.success) pushed += res.count || pendingObjectives.length;
@@ -1216,7 +1555,7 @@ export default function App() {
       if (res.success) {
         pushed += res.count || pendingExtracurriculars.length;
         clearPendingMasterCollection('extracurriculars');
-        bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        masterChanged = true;
       }
     }
     if (pendingStudentExtracurriculars.length > 0) {
@@ -1231,15 +1570,21 @@ export default function App() {
       if (res.success) {
         pushed += res.count || pendingKokDimensions.length;
         clearPendingMasterCollection('kokurikuler_dimensions');
-        bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        masterChanged = true;
       }
     }
     if (pendingKokThemes.length > 0) {
-      const res = await saveBatchToFirestoreDirect('kokurikuler_themes', pendingKokThemes);
+      const sanitizedThemes = pendingKokThemes.map((t) => ({
+        id: t.id,
+        name: t.name,
+        ...(t.description ? { description: t.description } : {}),
+        isActive: t.isActive
+      }));
+      const res = await saveBatchToFirestoreDirect('kokurikuler_themes', sanitizedThemes);
       if (res.success) {
         pushed += res.count || pendingKokThemes.length;
         clearPendingMasterCollection('kokurikuler_themes');
-        bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        masterChanged = true;
       }
     }
     if (pendingKokGroups.length > 0) {
@@ -1258,6 +1603,9 @@ export default function App() {
       const res = await saveKokurikulerDescriptionsDirect(pendingKokDescs);
       if (res.success) pushed += res.count;
     }
+    if (masterChanged) {
+      bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+    }
     return pushed;
   };
 
@@ -1273,6 +1621,7 @@ export default function App() {
         const cached = await fetchFromFirestoreCacheOnly();
         if (cached && (cached.scores?.length || cached.formativeAssessments?.length || cached.summativeAssessments?.length)) {
           const merged = mergeRemoteDatabaseSafely(dbRef.current, cached);
+          dbRef.current = merged;
           setDb(merged);
           saveDatabase(merged);
           pushAlert(
@@ -1294,6 +1643,7 @@ export default function App() {
       if (fetchRes.status === 'success' && fetchRes.data) {
         const remoteData = fetchRes.data;
         const merged = mergeRemoteDatabaseSafely(currentLocal, remoteData);
+        dbRef.current = merged;
         setDb(merged);
         saveDatabase(merged);
 
@@ -1344,10 +1694,16 @@ export default function App() {
 
   // Handlers for School Profile
   const handleSaveSchool = (updated: SchoolProfile) => {
+    const stamped: SchoolProfile = {
+      ...updated,
+      updatedAt: new Date().toISOString(),
+      updatedBy: currentUser?.name || updated.updatedBy
+    };
+    markPendingMasterCollection('schools');
     updateDbAndSave(
-      (prev) => ({ ...prev, schoolProfile: updated }),
+      (prev) => ({ ...prev, schoolProfile: stamped }),
       false,
-      { collection: 'schools', id: 'smpn1rangsang', data: updated }
+      { collection: 'schools', id: 'smpn1rangsang', data: stamped }
     );
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Ubah Profil Sekolah', 'Memperbarui informasi identitas satuan pendidikan.');
@@ -1355,41 +1711,51 @@ export default function App() {
 
   // Handlers for Teachers
   const handleSaveTeacher = (teacher: Teacher) => {
-    removeDeletedEntityId('teachers', teacher.id);
+    const nowIso = new Date().toISOString();
+    const stampedTeacher: Teacher = { ...teacher, updatedAt: nowIso };
+    removeDeletedEntityId('teachers', stampedTeacher.id);
+    markPendingMasterCollection('teachers');
+    let classroomsChanged = false;
     updateDbAndSave((prev) => {
-      const idx = prev.teachers.findIndex((t) => t.id === teacher.id);
+      const idx = prev.teachers.findIndex((t) => t.id === stampedTeacher.id);
       let newTeachers = [...prev.teachers];
       if (idx >= 0) {
-        newTeachers[idx] = teacher;
+        newTeachers[idx] = stampedTeacher;
       } else {
-        newTeachers.push(teacher);
+        newTeachers.push(stampedTeacher);
       }
 
       // Sync homeroom class assignment in classrooms if applicable
       let updatedClassrooms = [...prev.classrooms];
-      if (teacher.isHomeroom && teacher.homeroomClassId) {
+      if (stampedTeacher.isHomeroom && stampedTeacher.homeroomClassId) {
         updatedClassrooms = updatedClassrooms.map((c) => {
-          if (c.id === teacher.homeroomClassId) {
-            return { ...c, homeroomTeacherId: teacher.id };
+          if (c.id === stampedTeacher.homeroomClassId) {
+            classroomsChanged = true;
+            return { ...c, homeroomTeacherId: stampedTeacher.id, updatedAt: nowIso };
           }
-          if (c.homeroomTeacherId === teacher.id && c.id !== teacher.homeroomClassId) {
-            return { ...c, homeroomTeacherId: '' };
+          if (c.homeroomTeacherId === stampedTeacher.id && c.id !== stampedTeacher.homeroomClassId) {
+            classroomsChanged = true;
+            return { ...c, homeroomTeacherId: '', updatedAt: nowIso };
           }
           return c;
         });
-      } else if (!teacher.isHomeroom) {
+      } else if (!stampedTeacher.isHomeroom) {
         updatedClassrooms = updatedClassrooms.map((c) => {
-          if (c.homeroomTeacherId === teacher.id) {
-            return { ...c, homeroomTeacherId: '' };
+          if (c.homeroomTeacherId === stampedTeacher.id) {
+            classroomsChanged = true;
+            return { ...c, homeroomTeacherId: '', updatedAt: nowIso };
           }
           return c;
         });
       }
 
       return syncUsersWithTeachers({ ...prev, teachers: newTeachers, classrooms: updatedClassrooms });
-    }, false, { collection: 'teachers', id: teacher.id, data: teacher });
+    }, false, { collection: 'teachers', id: stampedTeacher.id, data: stampedTeacher });
+    if (classroomsChanged) {
+      markPendingMasterCollection('classrooms');
+    }
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
-    logActivity(currentUser, 'Simpan Guru', `Menyimpan data guru: ${teacher.name}`);
+    logActivity(currentUser, 'Simpan Guru', `Menyimpan data guru: ${stampedTeacher.name}`);
   };
 
   const handleDeleteTeacher = async (teacherId: string) => {
@@ -1476,22 +1842,28 @@ export default function App() {
       return;
     }
 
-    removeDeletedEntityId('students', studentToSave.id);
+    const stampedStudent: Student = {
+      ...studentToSave,
+      updatedAt: new Date().toISOString()
+    };
+
+    removeDeletedEntityId('students', stampedStudent.id);
+    markPendingMasterCollection('students');
     updateDbAndSave((prev) => {
-      const idx = prev.students.findIndex((s) => s.id === studentToSave.id);
+      const idx = prev.students.findIndex((s) => s.id === stampedStudent.id);
       let newStudents = [...prev.students];
       if (idx >= 0) {
-        newStudents[idx] = studentToSave;
+        newStudents[idx] = stampedStudent;
       } else {
-        newStudents.push(studentToSave);
+        newStudents.push(stampedStudent);
       }
       return { ...prev, students: newStudents };
-    }, false, { collection: 'students', id: studentToSave.id, data: studentToSave });
+    }, false, { collection: 'students', id: stampedStudent.id, data: stampedStudent });
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(
       currentUser,
       'Simpan Siswa',
-      `Menyimpan data peserta didik: ${studentToSave.name}${effectiveUser.role === 'walikelas' ? ' (oleh Wali Kelas)' : ''}`
+      `Menyimpan data peserta didik: ${stampedStudent.name}${effectiveUser.role === 'walikelas' ? ' (oleh Wali Kelas)' : ''}`
     );
   };
 
@@ -1512,37 +1884,45 @@ export default function App() {
   };
 
   const handleImportStudents = (newStudents: Student[]) => {
-    newStudents.forEach((s) => removeDeletedEntityId('students', s.id));
+    const nowIso = new Date().toISOString();
+    const stampedStudents = newStudents.map((s) => ({ ...s, updatedAt: nowIso }));
+    stampedStudents.forEach((s) => removeDeletedEntityId('students', s.id));
+    markPendingMasterCollection('students');
     updateDbAndSave(
       (prev) => ({
         ...prev,
-        students: [...prev.students, ...newStudents]
+        students: [...prev.students, ...stampedStudents]
       }),
       true
     );
-    saveBatchToFirestoreDirect('students', newStudents)
+    saveBatchToFirestoreDirect('students', stampedStudents)
       .then((res) => {
-        if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        if (res.success) {
+          clearPendingMasterCollection('students');
+          bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        }
       })
       .catch(() => {});
-    logActivity(currentUser, 'Impor Siswa Dapodik', `Berhasil mengimpor ${newStudents.length} siswa baru.`);
+    logActivity(currentUser, 'Impor Siswa Dapodik', `Berhasil mengimpor ${stampedStudents.length} siswa baru.`);
   };
 
   // Handlers for Classrooms
   const handleSaveClassroom = (classroom: Classroom) => {
-    removeDeletedEntityId('classrooms', classroom.id);
+    const stamped: Classroom = { ...classroom, updatedAt: new Date().toISOString() };
+    removeDeletedEntityId('classrooms', stamped.id);
+    markPendingMasterCollection('classrooms');
     updateDbAndSave((prev) => {
-      const idx = prev.classrooms.findIndex((c) => c.id === classroom.id);
+      const idx = prev.classrooms.findIndex((c) => c.id === stamped.id);
       let newCls = [...prev.classrooms];
       if (idx >= 0) {
-        newCls[idx] = classroom;
+        newCls[idx] = stamped;
       } else {
-        newCls.push(classroom);
+        newCls.push(stamped);
       }
       return { ...prev, classrooms: sortClassrooms(newCls) };
-    }, false, { collection: 'classrooms', id: classroom.id, data: classroom });
+    }, false, { collection: 'classrooms', id: stamped.id, data: stamped });
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
-    logActivity(currentUser, 'Simpan Rombel', `Menyimpan rombel: ${classroom.name}`);
+    logActivity(currentUser, 'Simpan Rombel', `Menyimpan rombel: ${stamped.name}`);
   };
 
   const handleDeleteClassroom = async (classroomId: string) => {
@@ -1558,19 +1938,21 @@ export default function App() {
 
   // Handlers for Subjects
   const handleSaveSubject = (subject: Subject) => {
-    removeDeletedEntityId('subjects', subject.id);
+    const stamped: Subject = { ...subject, updatedAt: new Date().toISOString() };
+    removeDeletedEntityId('subjects', stamped.id);
+    markPendingMasterCollection('subjects');
     updateDbAndSave((prev) => {
-      const idx = prev.subjects.findIndex((s) => s.id === subject.id);
+      const idx = prev.subjects.findIndex((s) => s.id === stamped.id);
       let newSubs = [...prev.subjects];
       if (idx >= 0) {
-        newSubs[idx] = subject;
+        newSubs[idx] = stamped;
       } else {
-        newSubs.push(subject);
+        newSubs.push(stamped);
       }
       return { ...prev, subjects: newSubs };
-    }, false, { collection: 'subjects', id: subject.id, data: subject });
+    }, false, { collection: 'subjects', id: stamped.id, data: stamped });
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
-    logActivity(currentUser, 'Simpan Mapel', `Menyimpan mata pelajaran: ${subject.name}`);
+    logActivity(currentUser, 'Simpan Mapel', `Menyimpan mata pelajaran: ${stamped.name}`);
   };
 
   const handleDeleteSubject = async (subjectId: string) => {
@@ -1586,10 +1968,16 @@ export default function App() {
 
   // Handlers for Curricula
   const handleSaveCurricula = (curricula: Curriculum[]) => {
-    updateDbAndSave((prev) => ({ ...prev, curricula }), true);
-    saveBatchToFirestoreDirect('curricula', curricula)
+    const nowIso = new Date().toISOString();
+    const stampedCurricula = curricula.map((c) => ({ ...c, updatedAt: nowIso }));
+    markPendingMasterCollection('curricula');
+    updateDbAndSave((prev) => ({ ...prev, curricula: stampedCurricula }), true);
+    saveBatchToFirestoreDirect('curricula', stampedCurricula)
       .then((res) => {
-        if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        if (res.success) {
+          clearPendingMasterCollection('curricula');
+          bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        }
       })
       .catch(() => {});
     logActivity(currentUser, 'Ubah Kurikulum', 'Memperbarui konfigurasi bobot nilai & kriteria kurikulum.');
@@ -1900,7 +2288,7 @@ export default function App() {
   // Handlers for Attendance
   const handleSaveAttendance = (records: Attendance[]) => {
     const nowIso = new Date().toISOString();
-    const changedRecords = filterChangedRecords(records, db.attendance).map((rec) => ({
+    const changedRecords = filterChangedRecords(records, dbRef.current.attendance).map((rec) => ({
       ...rec,
       updatedAt: nowIso
     }));
@@ -1925,7 +2313,9 @@ export default function App() {
       });
       return { ...prev, attendance: newAtt };
     }, true); // skip full sync; delta batch write below
-    saveBatchToFirestoreDirect('attendance', changedRecords).catch(() => {});
+    saveBatchToFirestoreDirect('attendance', changedRecords)
+      .then((res) => setLastSaveStatus(res))
+      .catch(() => {});
     logActivity(
       currentUser,
       'Simpan Absensi',
@@ -1939,10 +2329,11 @@ export default function App() {
     notification?: AppNotification,
     options?: { summativeIdsToDelete?: string[] }
   ) => {
+    const latestDb = dbRef.current;
     const scoreKey = (s: AssessmentScore) =>
       `${s.studentId}-${s.subjectId}-${(s.academicYear || '').replace(/\//g, '_')}-${s.semester}`;
 
-    const existingScoreMap = new Map(db.scores.map((s) => [scoreKey(s), s]));
+    const existingScoreMap = new Map(latestDb.scores.map((s) => [scoreKey(s), s]));
     const baseUpdatedAtById: Record<string, string> = {};
 
     const authorizedScores: AssessmentScore[] = [];
@@ -1959,9 +2350,9 @@ export default function App() {
         classId: incoming.classId,
         academicYear: incoming.academicYear,
         semester: incoming.semester,
-        teachers: db.teachers,
-        teachingAssignments: db.teachingAssignments,
-        assessmentPolicy: db.assessmentPolicy,
+        teachers: latestDb.teachers,
+        teachingAssignments: latestDb.teachingAssignments,
+        assessmentPolicy: latestDb.assessmentPolicy,
         authContext
       });
       if (!authRes.allowed) {
@@ -1974,8 +2365,8 @@ export default function App() {
       const existing = existingScoreMap.get(key);
       const legacyCheck = checkLegacyScoreProtection({
         score: existing || incoming,
-        academicYears: db.academicYears,
-        assessmentPolicy: db.assessmentPolicy,
+        academicYears: latestDb.academicYears,
+        assessmentPolicy: latestDb.assessmentPolicy,
         user: currentUser
       });
 
@@ -2028,7 +2419,7 @@ export default function App() {
 
     const rawDeleteIds = options?.summativeIdsToDelete || [];
     const allowedDeleteSummativeIds = rawDeleteIds.filter((saId) => {
-      const sa = (db.summativeAssessments || []).find((item) => item.id === saId);
+      const sa = (latestDb.summativeAssessments || []).find((item) => item.id === saId);
       if (!sa) return false;
       const saKey = `${sa.studentId}-${sa.subjectId}-${(sa.academicYear || '').replace(/\//g, '_')}-${sa.semester}`;
       if (!authorizedKeysForDelete.has(saKey)) return false;
@@ -2038,9 +2429,9 @@ export default function App() {
         classId: sa.classId,
         academicYear: sa.academicYear,
         semester: sa.semester,
-        teachers: db.teachers,
-        teachingAssignments: db.teachingAssignments,
-        assessmentPolicy: db.assessmentPolicy,
+        teachers: latestDb.teachers,
+        teachingAssignments: latestDb.teachingAssignments,
+        assessmentPolicy: latestDb.assessmentPolicy,
         authContext
       }).allowed;
     });
@@ -2091,10 +2482,10 @@ export default function App() {
     if (allowedDeleteSummativeIds.length > 0) {
       deleteBatchFromFirestoreDirect('summative_assessments', allowedDeleteSummativeIds).then(
         (ok) => {
-          if (!ok) {
+          if (!ok && !isQuotaExhaustedNow()) {
             pushAlert(
               'warning',
-              'Sebagian data asesmen sumatif sumber gagal dihapus dari server Firestore. Coba tekan Simpan Data Nilai sekali lagi.'
+              'Penghapusan komponen sumatif disimpan di antrean lokal & akan disinkronkan otomatis ke Cloud saat koneksi pulih.'
             );
           }
         }
@@ -2116,10 +2507,23 @@ export default function App() {
       }).then((res) => {
         setLastSaveStatus(res);
         if (!res.success) {
-          pushAlert(
-            res.conflictDetected || res.status === 'FAILED_SERVER' ? 'error' : 'warning',
-            res.message || res.error || 'Gagal menyimpan data nilai ke server Firestore.'
-          );
+          if (res.conflictDetected) {
+            pushAlert(
+              'error',
+              res.message || res.error || 'Terjadi konflik pembaruan data dengan server.'
+            );
+          } else if (res.status === 'LOCAL_ONLY_QUOTA' || !navigator.onLine) {
+            pushAlert(
+              'warning',
+              res.message ||
+                'Data nilai tersimpan aman di penyimpanan lokal browser & otomatis disinkronkan ke Cloud saat kuota/koneksi pulih (~15.00 WIB).'
+            );
+          } else {
+            pushAlert(
+              'warning',
+              `${res.message || res.error || 'Gangguan jaringan ke server.'} Data tetap tersimpan aman di browser dan siap disinkronkan ulang.`
+            );
+          }
         }
       });
 
@@ -2145,7 +2549,7 @@ export default function App() {
   // Handlers for Homeroom Notes
   const handleSaveHomeroomNotes = (notes: HomeroomNote[]) => {
     const nowIso = new Date().toISOString();
-    const changedNotes = filterChangedRecords(notes, db.homeroomNotes).map((n) => ({
+    const changedNotes = filterChangedRecords(notes, dbRef.current.homeroomNotes).map((n) => ({
       ...n,
       updatedAt: nowIso
     }));
@@ -2157,7 +2561,9 @@ export default function App() {
       });
       return { ...prev, homeroomNotes: Array.from(map.values()) };
     }, true);
-    saveBatchToFirestoreDirect('homeroom_notes', changedNotes).catch(() => {});
+    saveBatchToFirestoreDirect('homeroom_notes', changedNotes)
+      .then((res) => setLastSaveStatus(res))
+      .catch(() => {});
     logActivity(
       currentUser,
       'Simpan Catatan Wali Kelas',
@@ -2168,10 +2574,14 @@ export default function App() {
   // Handlers for Description Bank
   const handleSaveDescriptionBank = (bank: SubjectDescriptionBank[]) => {
     const normalized = mergeDescriptionBankWithDefaults(bank);
+    markPendingMasterCollection('description_bank');
     updateDbAndSave((prev) => ({ ...prev, descriptionBank: normalized }), true);
     saveDescriptionBankDirect(normalized, currentUser?.name)
       .then((res) => {
-        if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        if (res.success) {
+          clearPendingMasterCollection('description_bank');
+          bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+        }
       })
       .catch(() => {});
     logActivity(currentUser, 'Simpan Bank Deskripsi', 'Memperbarui bank deskripsi dan pola capaian TP otomatis.');
@@ -2195,12 +2605,22 @@ export default function App() {
       updatedAt: new Date().toISOString(),
       updatedBy: currentUser?.name || policy.updatedBy || 'Administrator'
     });
+    markPendingMasterCollection('assessment_policy');
     updateDbAndSave((prev) => ({ ...prev, assessmentPolicy: normalized }), true);
-    saveAssessmentPolicyDirect(normalized).then((res) => {
-      if (!res.success || res.quotaExceeded) {
-        pushAlert('warning', res.error || 'Kebijakan disimpan lokal, namun gagal sinkron ke server Firestore.');
-      }
-    });
+    saveAssessmentPolicyDirect(normalized)
+      .then((res) => {
+        if (res.success) {
+          clearPendingMasterCollection('assessment_policy');
+        } else {
+          pushAlert(
+            'warning',
+            res.quotaExceeded
+              ? 'Kebijakan & bobot penilaian disimpan di penyimpanan lokal browser; otomatis masuk ke Cloud saat kuota pulih (~15.00 WIB).'
+              : res.error || 'Kebijakan disimpan lokal, namun gagal sinkron ke server Firestore.'
+          );
+        }
+      })
+      .catch(() => {});
     logActivity(
       currentUser,
       'Simpan Kebijakan Penilaian',
@@ -2210,11 +2630,13 @@ export default function App() {
 
   // Handlers for Class Promotion & Graduation
   const handlePromoteStudents = (studentIds: string[], targetClassId: string) => {
+    const nowIso = new Date().toISOString();
     const promoted: Student[] = [];
+    markPendingMasterCollection('students');
     updateDbAndSave((prev) => {
       const updatedStudents = prev.students.map((s) => {
         if (studentIds.includes(s.id)) {
-          const next = { ...s, classId: targetClassId };
+          const next = { ...s, classId: targetClassId, updatedAt: nowIso };
           promoted.push(next);
           return next;
         }
@@ -2225,7 +2647,10 @@ export default function App() {
     if (promoted.length > 0) {
       saveBatchToFirestoreDirect('students', promoted)
         .then((res) => {
-          if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+          if (res.success) {
+            clearPendingMasterCollection('students');
+            bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+          }
         })
         .catch(() => {});
     }
@@ -2233,14 +2658,17 @@ export default function App() {
   };
 
   const handleBatchGraduation = (graduations: { studentId: string; diplomaNumber: string; graduationDate: string }[]) => {
+    const nowIso = new Date().toISOString();
     const graduated: Student[] = [];
+    markPendingMasterCollection('students');
     updateDbAndSave((prev) => {
       const gradMap = new Map(graduations.map((g) => [g.studentId, g]));
       const updatedStudents = prev.students.map((s) => {
         if (gradMap.has(s.id)) {
           const next = {
             ...s,
-            status: 'Lulus' as const
+            status: 'Lulus' as const,
+            updatedAt: nowIso
           };
           graduated.push(next);
           return next;
@@ -2252,7 +2680,10 @@ export default function App() {
     if (graduated.length > 0) {
       saveBatchToFirestoreDirect('students', graduated)
         .then((res) => {
-          if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+          if (res.success) {
+            clearPendingMasterCollection('students');
+            bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+          }
         })
         .catch(() => {});
     }
@@ -2269,23 +2700,37 @@ export default function App() {
     activeYear?: string,
     activeSemester?: 'Ganjil' | 'Genap'
   ) => {
+    const nowIso = new Date().toISOString();
+    const stampedYears = years.map((y) => ({ ...y, updatedAt: nowIso }));
     let updatedSchoolForSync: SchoolProfile | null = null;
+    markPendingMasterCollection('academic_years');
     updateDbAndSave((prev) => {
-      const updatedSchoolProfile = { ...prev.schoolProfile };
+      const updatedSchoolProfile: SchoolProfile = { ...prev.schoolProfile };
       if (activeYear && activeSemester) {
         updatedSchoolProfile.activeAcademicYear = activeYear;
         updatedSchoolProfile.activeSemester = activeSemester;
+        updatedSchoolProfile.updatedAt = nowIso;
+        updatedSchoolProfile.updatedBy = currentUser?.name;
         updatedSchoolForSync = updatedSchoolProfile;
       }
       return {
         ...prev,
-        academicYears: years,
+        academicYears: stampedYears,
         schoolProfile: updatedSchoolProfile
       };
     }, true);
-    saveBatchToFirestoreDirect('academic_years', years).catch(() => {});
+    saveBatchToFirestoreDirect('academic_years', stampedYears)
+      .then((res) => {
+        if (res.success) clearPendingMasterCollection('academic_years');
+      })
+      .catch(() => {});
     if (updatedSchoolForSync) {
-      surgicalSync('schools', 'smpn1rangsang', updatedSchoolForSync).catch(() => {});
+      markPendingMasterCollection('schools');
+      surgicalSync('schools', 'smpn1rangsang', updatedSchoolForSync)
+        .then((res) => {
+          if (res.success) clearPendingMasterCollection('schools');
+        })
+        .catch(() => {});
     }
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(
@@ -2297,28 +2742,42 @@ export default function App() {
 
   // Handlers for Student Mutations
   const handleSaveMutations = (newMutations: StudentMutation[]) => {
+    const nowIso = new Date().toISOString();
+    const stamped = newMutations.map((m) => ({ ...m, updatedAt: nowIso }));
+    markPendingMasterCollection('student_mutations');
     updateDbAndSave(
       (prev) => ({
         ...prev,
-        studentMutations: newMutations
+        studentMutations: stamped
       }),
       true
     );
-    saveBatchToFirestoreDirect('student_mutations', newMutations).catch(() => {});
-    logActivity(currentUser, 'Simpan Mutasi Siswa', `Menyimpan data mutasi siswa (${newMutations.length} catatan).`);
+    saveBatchToFirestoreDirect('student_mutations', stamped)
+      .then((res) => {
+        if (res.success) clearPendingMasterCollection('student_mutations');
+      })
+      .catch(() => {});
+    logActivity(currentUser, 'Simpan Mutasi Siswa', `Menyimpan data mutasi siswa (${stamped.length} catatan).`);
   };
 
   // Handlers for Student Achievements
   const handleSaveAchievements = (achievements: StudentAchievement[]) => {
+    const nowIso = new Date().toISOString();
+    const stamped = achievements.map((a) => ({ ...a, updatedAt: nowIso }));
+    markPendingMasterCollection('student_achievements');
     updateDbAndSave(
       (prev) => ({
         ...prev,
-        studentAchievements: achievements
+        studentAchievements: stamped
       }),
       true
     );
-    saveBatchToFirestoreDirect('student_achievements', achievements).catch(() => {});
-    logActivity(currentUser, 'Simpan Prestasi Siswa', `Menyimpan ${achievements.length} catatan prestasi siswa.`);
+    saveBatchToFirestoreDirect('student_achievements', stamped)
+      .then((res) => {
+        if (res.success) clearPendingMasterCollection('student_achievements');
+      })
+      .catch(() => {});
+    logActivity(currentUser, 'Simpan Prestasi Siswa', `Menyimpan ${stamped.length} catatan prestasi siswa.`);
   };
 
   // Handlers for Users
@@ -2333,18 +2792,20 @@ export default function App() {
       return;
     }
 
+    const stampedUser: User = { ...user, updatedAt: new Date().toISOString() };
+    markPendingMasterCollection('users');
     updateDbAndSave((prev) => {
-      const idx = prev.users.findIndex((u) => u.id === user.id);
+      const idx = prev.users.findIndex((u) => u.id === stampedUser.id);
       const newUsers = [...prev.users];
       if (idx >= 0) {
-        newUsers[idx] = user;
+        newUsers[idx] = stampedUser;
       } else {
-        newUsers.push(user);
+        newUsers.push(stampedUser);
       }
       return { ...prev, users: newUsers };
-    }, false, { collection: 'users', id: user.id, data: user });
+    }, false, { collection: 'users', id: stampedUser.id, data: stampedUser });
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
-    logActivity(currentUser, 'Simpan Pengguna', `Menyimpan akun pengguna @${user.username}`);
+    logActivity(currentUser, 'Simpan Pengguna', `Menyimpan akun pengguna @${stampedUser.username}`);
   };
 
   const handleDeleteUser = (userId: string) => {
@@ -2372,21 +2833,25 @@ export default function App() {
 
   // Handlers for Homeroom Teacher (Wali Kelas) Accounts
   const handleSaveWaliKelas = (user: User, teacherId: string, classId: string) => {
+    const nowIso = new Date().toISOString();
+    const updatedUser: User = { ...user, teacherId, classId, updatedAt: nowIso };
+    markPendingMasterCollection('users');
+    markPendingMasterCollection('classrooms');
+    markPendingMasterCollection('teachers');
     updateDbAndSave((prev) => {
       // 1. Sync assignment in classrooms & teachers
       const synced = syncHomeroomAssignment(prev, teacherId, classId, user.id);
-      
+
       // 2. Upsert user in users table
       const idx = synced.users.findIndex((u) => u.id === user.id);
       let newUsers = [...synced.users];
-      const updatedUser = { ...user, teacherId, classId };
       if (idx >= 0) {
         newUsers[idx] = updatedUser;
       } else {
         newUsers.push(updatedUser);
       }
       return syncUsersWithTeachers({ ...synced, users: newUsers });
-    }, false, { collection: 'users', id: user.id, data: { ...user, teacherId, classId } });
+    }, false, { collection: 'users', id: user.id, data: updatedUser });
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     const cls = db.classrooms.find((c) => c.id === classId);
     logActivity(
@@ -2398,18 +2863,30 @@ export default function App() {
 
   // Handlers for Teaching Assignments (Penugasan Guru Mengajar)
   const handleSaveTeachingAssignments = (assignments: TeachingAssignment[]) => {
-    const changedAssignments = filterChangedRecords(assignments, db.teachingAssignments);
+    const nowIso = new Date().toISOString();
+    const changedAssignments = filterChangedRecords(assignments, db.teachingAssignments).map((ta) => ({
+      ...ta,
+      updatedAt: nowIso
+    }));
+    const changedMap = new Map(changedAssignments.map((ta) => [ta.id, ta]));
+    const nextAssignments = assignments.map((ta) => changedMap.get(ta.id) || ta);
     changedAssignments.forEach((ta) => {
       removeDeletedEntityId('teaching_assignments', ta.id);
     });
+    if (changedAssignments.length > 0) {
+      markPendingMasterCollection('teaching_assignments');
+    }
     updateDbAndSave((prev) => ({
       ...prev,
-      teachingAssignments: assignments
+      teachingAssignments: nextAssignments
     }), true);
     if (changedAssignments.length > 0) {
       saveBatchToFirestoreDirect('teaching_assignments', changedAssignments)
         .then((res) => {
-          if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+          if (res.success) {
+            clearPendingMasterCollection('teaching_assignments');
+            bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+          }
         })
         .catch(() => {});
     }
@@ -2449,13 +2926,15 @@ export default function App() {
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const targetUser = db.users.find(u => u.id === userId);
-    const updatedUser = targetUser ? { ...targetUser, status: newStatus } : null;
-    
+    const updatedUser = targetUser ? { ...targetUser, status: newStatus, updatedAt: nowIso } : null;
+    if (updatedUser) markPendingMasterCollection('users');
+
     updateDbAndSave(
       (prev) => ({
         ...prev,
-        users: prev.users.map((u) => (u.id === userId ? { ...u, status: newStatus } : u))
+        users: prev.users.map((u) => (u.id === userId ? { ...u, status: newStatus, updatedAt: nowIso } : u))
       }),
       false,
       updatedUser ? { collection: 'users', id: userId, data: updatedUser } : undefined
@@ -2479,13 +2958,15 @@ export default function App() {
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const targetUser = db.users.find(u => u.id === userId);
-    const updatedUser = targetUser ? { ...targetUser, password: newPass } : null;
+    const updatedUser = targetUser ? { ...targetUser, password: newPass, updatedAt: nowIso } : null;
+    if (updatedUser) markPendingMasterCollection('users');
 
     updateDbAndSave(
       (prev) => ({
         ...prev,
-        users: prev.users.map((u) => (u.id === userId ? { ...u, password: newPass } : u))
+        users: prev.users.map((u) => (u.id === userId ? { ...u, password: newPass, updatedAt: nowIso } : u))
       }),
       false,
       updatedUser ? { collection: 'users', id: userId, data: updatedUser } : undefined
@@ -2946,10 +3427,11 @@ export default function App() {
     notification?: AppNotification;
   }) => {
     const { scoresToSave, summativesToSave, summativeIdsToDelete = [], notification } = payload;
+    const latestDb = dbRef.current;
 
     if (summativeIdsToDelete.length > 0) {
       const allowedDeleteIds = summativeIdsToDelete.filter((saId) => {
-        const item = (db.summativeAssessments || []).find((a) => a.id === saId);
+        const item = (latestDb.summativeAssessments || []).find((a) => a.id === saId);
         if (!item) return false;
         return authorizeSubjectAssessmentWrite({
           user: effectiveUser,
@@ -2957,9 +3439,9 @@ export default function App() {
           classId: item.classId,
           academicYear: item.academicYear,
           semester: item.semester,
-          teachers: db.teachers,
-          teachingAssignments: db.teachingAssignments,
-          assessmentPolicy: db.assessmentPolicy,
+          teachers: latestDb.teachers,
+          teachingAssignments: latestDb.teachingAssignments,
+          assessmentPolicy: latestDb.assessmentPolicy,
           authContext
         }).allowed;
       });
@@ -2988,13 +3470,13 @@ export default function App() {
           classId: item.classId,
           academicYear: item.academicYear,
           semester: item.semester,
-          teachers: db.teachers,
-          teachingAssignments: db.teachingAssignments,
-          assessmentPolicy: db.assessmentPolicy,
+          teachers: latestDb.teachers,
+          teachingAssignments: latestDb.teachingAssignments,
+          assessmentPolicy: latestDb.assessmentPolicy,
           authContext
         }).allowed
       );
-      const changedSummatives = filterChangedRecords(allowedSummatives, db.summativeAssessments);
+      const changedSummatives = filterChangedRecords(allowedSummatives, latestDb.summativeAssessments);
       if (changedSummatives.length > 0) {
         updateDbAndSave((prev) => {
           const map = new Map((prev.summativeAssessments || []).map((a) => [a.id, a]));
@@ -3002,8 +3484,8 @@ export default function App() {
           return { ...prev, summativeAssessments: Array.from(map.values()) };
         }, true);
         saveBatchToFirestoreDirect('summative_assessments', changedSummatives).then((res) => {
-          if (!res.success) {
-            pushAlert('warning', res.message || 'Sebagian komponen sumatif gagal disinkronkan ke server.');
+          if (!res.success && !res.quotaExceeded && navigator.onLine) {
+            pushAlert('warning', `${res.message || 'Sebagian komponen sumatif tertunda ke server.'} Data tetap aman di penyimpanan lokal browser.`);
           }
         });
       }
@@ -3063,7 +3545,14 @@ export default function App() {
       'Simpan Penilaian Harian',
       `Menyimpan nilai harian & pemetaan BAB untuk konteks ${enriched.id}.`
     );
-    return { success: res.success || Boolean(res.quotaExceeded), message: res.message };
+    return {
+      success: true,
+      message: res.success
+        ? res.message
+        : res.quotaExceeded || !navigator.onLine
+        ? res.message || 'Nilai Penilaian Harian tersimpan aman di penyimpanan lokal browser & siap sinkron otomatis ke Cloud.'
+        : 'Nilai Penilaian Harian tersimpan aman di penyimpanan lokal browser (sinkronisasi Cloud tertunda).'
+    };
   };
 
   const handleSyncDailyToSummative = async (payload: {
@@ -3085,15 +3574,16 @@ export default function App() {
       activityDetails
     } = payload;
 
+    const latestDb = dbRef.current;
     const authRes = authorizeSubjectAssessmentWrite({
       user: effectiveUser,
       subjectId: updatedDailyRecord.subjectId,
       classId: updatedDailyRecord.classId,
       academicYear: updatedDailyRecord.academicYear,
       semester: updatedDailyRecord.semester,
-      teachers: db.teachers,
-      teachingAssignments: db.teachingAssignments,
-      assessmentPolicy: db.assessmentPolicy,
+      teachers: latestDb.teachers,
+      teachingAssignments: latestDb.teachingAssignments,
+      assessmentPolicy: latestDb.assessmentPolicy,
       authContext
     });
     if (!authRes.allowed) {
@@ -3127,16 +3617,23 @@ export default function App() {
 
     const phRes = await saveDailyAssessmentRecordDirect(enrichedDaily);
     logActivity(currentUser, activityAction, activityDetails);
-    return { success: phRes.success || Boolean(phRes.quotaExceeded), message: phRes.message };
+    return {
+      success: true,
+      message: phRes.success
+        ? phRes.message
+        : 'Sinkronisasi nilai ke Sumatif tersimpan aman di browser & akan otomatis dikirim ke Cloud saat kuota/koneksi pulih.'
+    };
   };
 
   const handleUpdateSchoolWeights = (babWeight: number, sasWeight: number) => {
+    const nowIso = new Date().toISOString();
     const updatedCurricula: Curriculum[] = [];
+    markPendingMasterCollection('curricula');
     updateDbAndSave(
       (prev) => {
         const curriculaList = (prev.curricula || []).map((c) => {
           if (c.id === 'cur-merdeka' || c.id === prev.curricula[0]?.id) {
-            const next = { ...c, formatifWeight: babWeight, sumatifWeight: sasWeight };
+            const next = { ...c, formatifWeight: babWeight, sumatifWeight: sasWeight, updatedAt: nowIso };
             updatedCurricula.push(next);
             return next;
           }
@@ -3149,7 +3646,10 @@ export default function App() {
     if (updatedCurricula.length > 0) {
       saveBatchToFirestoreDirect('curricula', updatedCurricula)
         .then((res) => {
-          if (res.success) bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+          if (res.success) {
+            clearPendingMasterCollection('curricula');
+            bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+          }
         })
         .catch(() => {});
     }
@@ -3421,11 +3921,23 @@ export default function App() {
   };
 
   const handleUpdateSchoolSettings = (updated: Partial<SchoolProfile>) => {
-    const mergedSchool = { ...dbRef.current.schoolProfile, ...updated };
+    const nowIso = new Date().toISOString();
+    const mergedSchool: SchoolProfile = {
+      ...dbRef.current.schoolProfile,
+      ...updated,
+      updatedAt: nowIso,
+      updatedBy: currentUser?.name || dbRef.current.schoolProfile.updatedBy
+    };
+    markPendingMasterCollection('schools');
     updateDbAndSave(
       (prev) => ({
         ...prev,
-        schoolProfile: { ...prev.schoolProfile, ...updated }
+        schoolProfile: {
+          ...prev.schoolProfile,
+          ...updated,
+          updatedAt: nowIso,
+          updatedBy: currentUser?.name || prev.schoolProfile.updatedBy
+        }
       }),
       false,
       { collection: 'schools', id: 'smpn1rangsang', data: mergedSchool }
@@ -3441,7 +3953,7 @@ export default function App() {
 
   const handleNavigateToPrint = (studentId?: string) => {
     if (studentId) setTargetPrintStudentId(studentId);
-    setActiveMenu('cetak-rapor');
+    handleSelectMenu('cetak-rapor');
   };
 
   // ============================================================================
@@ -3675,7 +4187,14 @@ export default function App() {
     updateDbAndSave((prev) => ({ ...prev, kokurikulerThemes: stampedThemes }), true);
     logActivity(currentUser, 'Simpan Tema Kokurikuler', `Memperbarui ${stampedThemes.length} tema kegiatan kokurikuler.`);
 
-    const res = await saveBatchToFirestoreDirect('kokurikuler_themes', stampedThemes);
+    // firestore.rules allows only ['id', 'name', 'description', 'isActive'] on kokurikuler_themes
+    const remoteSafeThemes = stampedThemes.map((t) => ({
+      id: t.id,
+      name: t.name,
+      ...(t.description ? { description: t.description } : {}),
+      isActive: t.isActive
+    }));
+    const res = await saveBatchToFirestoreDirect('kokurikuler_themes', remoteSafeThemes);
     if (res.success) {
       clearPendingMasterCollection('kokurikuler_themes');
       bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
@@ -3704,7 +4223,7 @@ export default function App() {
     message?: string;
     error?: string;
   }> => {
-    const changedScores = filterChangedRecords(newScores, db.kokurikulerScores);
+    const changedScores = filterChangedRecords(newScores, dbRef.current.kokurikulerScores);
     if (changedScores.length === 0) {
       return { success: true, count: 0, savedToServer: true };
     }
@@ -3778,7 +4297,7 @@ export default function App() {
     message?: string;
     error?: string;
   }> => {
-    const changedDescs = filterChangedRecords(newDescs, db.kokurikulerDescriptions);
+    const changedDescs = filterChangedRecords(newDescs, dbRef.current.kokurikulerDescriptions);
     if (changedDescs.length === 0) {
       return { success: true, count: 0, savedToServer: true };
     }
@@ -3857,7 +4376,7 @@ export default function App() {
       {/* Sidebar navigation */}
       <Sidebar
         activeMenu={activeMenu}
-        onSelectMenu={(menu) => setActiveMenu(menu)}
+        onSelectMenu={handleSelectMenu}
         isOpenMobile={isMobileSidebarOpen}
         onCloseMobile={() => setIsMobileSidebarOpen(false)}
         userRole={effectiveUser.role}
@@ -3886,17 +4405,56 @@ export default function App() {
           onReconnect={handleReconnect}
           onLogout={handleLogout}
           activeDutyMode={dutyMode}
-          onToggleDutyMode={setDutyMode}
+          onToggleDutyMode={handleToggleDutyMode}
           canSwitchDutyMode={canSwitchDutyMode}
           homeroomClassName={homeroomClass?.name}
           authContext={authContext}
           lastSaveStatus={lastSaveStatus}
         />
 
+        {/* Global App-Wide Local Storage Mode Strip */}
+        {(cloudSyncState.status === 'quota_exceeded' ||
+          cloudSyncState.status === 'offline' ||
+          cloudSyncState.status === 'error') && (
+          <div
+            className={`mx-4 sm:mx-6 lg:mx-8 mt-4 p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-3 print:hidden ${
+              cloudSyncState.status === 'quota_exceeded'
+                ? 'bg-sky-50 border-sky-200 text-sky-900'
+                : cloudSyncState.status === 'offline'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+              <HardDrive className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0 text-sky-700" />
+              <div className="min-w-0">
+                <span className="font-bold">
+                  {cloudSyncState.status === 'quota_exceeded'
+                    ? 'Penyimpanan Lokal Aktif (Seluruh Aplikasi): '
+                    : cloudSyncState.status === 'offline'
+                    ? 'Mode Offline (Penyimpanan Lokal Aktif): '
+                    : 'Sinkronisasi Cloud Tertunda (Penyimpanan Lokal Aktif): '}
+                </span>
+                <span className="text-slate-700">
+                  Semua perubahan nilai, ceklis deskripsi, kokurikuler, ekskul, absensi, serta data sekolah & master tetap tersimpan dan terlihat di browser ini, dan otomatis disinkronkan ke Cloud saat kuota reset (~15.00 WIB) atau koneksi pulih.
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleReconnect}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold shadow-xs transition shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Cek & Sinkronkan Cloud
+            </button>
+          </div>
+        )}
+
         {/* Global Action / Server Error / Conflict Banner */}
         {appAlertBanner && (
           <div
-            className={`mx-4 sm:mx-6 lg:mx-8 mt-4 p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 shadow-xs ${
+            className={`mx-4 sm:mx-6 lg:mx-8 mt-4 p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 shadow-xs print:hidden ${
               appAlertBanner.type === 'error'
                 ? 'bg-rose-50 border-rose-300 text-rose-900'
                 : appAlertBanner.type === 'warning'
@@ -3933,7 +4491,7 @@ export default function App() {
               subjects={db.subjects}
               scores={db.scores}
               currentUser={effectiveUser}
-              onNavigate={(m) => setActiveMenu(m)}
+              onNavigate={handleSelectMenu}
               onOpenQuickSettings={() => setIsQuickSettingsOpen(true)}
               cloudSyncState={cloudSyncState}
               onReconnect={handleReconnect}
@@ -4024,7 +4582,7 @@ export default function App() {
               classrooms={db.classrooms}
               onSaveStudent={handleSaveStudent}
               onDeleteStudent={handleDeleteStudent}
-              onNavigateToImport={() => setActiveMenu('impor-ekspor')}
+              onNavigateToImport={() => handleSelectMenu('impor-ekspor')}
               currentUser={effectiveUser}
             />
           )}
@@ -4615,7 +5173,7 @@ export default function App() {
                 onResetPassword={handleResetUserPassword}
                 onSwitchUser={(u) => {
                   handleSwitchUser(u);
-                  setActiveMenu('dashboard');
+                  handleSelectMenu('dashboard');
                 }}
               />
             ) : (

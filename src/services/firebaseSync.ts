@@ -149,6 +149,19 @@ export function isReadQuotaExhaustedNow(): boolean {
   return isReadQuotaExhausted;
 }
 
+export function hasQuotaDayRolledOver(): boolean {
+  if (!isAnyQuotaExhausted()) return false;
+  try {
+    const writeDate = localStorage.getItem(QUOTA_WRITE_DATE_KEY);
+    const readDate = localStorage.getItem(QUOTA_READ_DATE_KEY);
+    const writeExpired = !isWriteQuotaExhausted || !isQuotaFlagActiveForToday('true', writeDate);
+    const readExpired = !isReadQuotaExhausted || !isQuotaFlagActiveForToday('true', readDate);
+    return writeExpired && readExpired;
+  } catch {
+    return false;
+  }
+}
+
 export async function markQuotaExceeded(
   errMessage?: string,
   fallbackKind: QuotaOperationKind = 'write'
@@ -274,6 +287,65 @@ export function updateTombstonesFromCloud(cloudTombstones: Record<string, string
   }
 }
 
+const PENDING_TOMBSTONES_SYNC_KEY = 'erapor_pending_tombstones_sync_v1';
+const PENDING_DOC_DELETES_KEY = 'erapor_pending_doc_deletes_v1';
+
+const markTombstonesSyncPending = (): void => {
+  try {
+    localStorage.setItem(PENDING_TOMBSTONES_SYNC_KEY, 'true');
+  } catch {}
+};
+
+const clearTombstonesSyncPending = (): void => {
+  try {
+    localStorage.removeItem(PENDING_TOMBSTONES_SYNC_KEY);
+  } catch {}
+};
+
+const getPendingDocDeletesMap = (): Record<string, string[]> => {
+  try {
+    const raw = localStorage.getItem(PENDING_DOC_DELETES_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+};
+
+const queuePendingDocDeletes = (collectionName: string, docIds: string[]): void => {
+  if (!collectionName || docIds.length === 0) return;
+  try {
+    const map = getPendingDocDeletesMap();
+    const existing = Array.isArray(map[collectionName]) ? map[collectionName] : [];
+    const merged = Array.from(new Set([...existing, ...docIds.filter(Boolean).map(String)]));
+    map[collectionName] = merged;
+    localStorage.setItem(PENDING_DOC_DELETES_KEY, JSON.stringify(map));
+  } catch {}
+};
+
+const clearPendingDocDeletes = (collectionName: string, docIds?: string[]): void => {
+  if (!collectionName) return;
+  try {
+    const map = getPendingDocDeletesMap();
+    if (!map[collectionName]) return;
+    if (!docIds || docIds.length === 0) {
+      delete map[collectionName];
+    } else {
+      const clearSet = new Set(docIds.map(String));
+      const remaining = map[collectionName].filter((id) => !clearSet.has(id));
+      if (remaining.length === 0) {
+        delete map[collectionName];
+      } else {
+        map[collectionName] = remaining;
+      }
+    }
+    if (Object.keys(map).length === 0) {
+      localStorage.removeItem(PENDING_DOC_DELETES_KEY);
+    } else {
+      localStorage.setItem(PENDING_DOC_DELETES_KEY, JSON.stringify(map));
+    }
+  } catch {}
+};
+
 export function addDeletedEntityId(collectionName: string, id: string): void {
   if (!id) return;
   try {
@@ -289,13 +361,19 @@ export function addDeletedEntityId(collectionName: string, id: string): void {
     try {
       localStorage.setItem(DELETED_ENTITIES_KEY, JSON.stringify(map));
     } catch {}
+    markTombstonesSyncPending();
 
-    // Asynchronously push to Cloud Firestore tombstones document so all other devices receive it
-    setDoc(
-      doc(db, 'application_settings', 'tombstones'),
-      { [collectionName]: map[collectionName] },
-      { merge: true }
-    ).catch(() => {});
+    if (!isWriteQuotaExhausted) {
+      setDoc(
+        doc(db, 'application_settings', 'tombstones'),
+        { [collectionName]: map[collectionName] },
+        { merge: true }
+      )
+        .then(() => {
+          clearTombstonesSyncPending();
+        })
+        .catch(() => {});
+    }
   } catch {}
 }
 
@@ -323,11 +401,18 @@ export function removeDeletedEntityId(collectionName: string, id: string): void 
       try {
         localStorage.setItem(DELETED_ENTITIES_KEY, JSON.stringify(map));
       } catch {}
-      setDoc(
-        doc(db, 'application_settings', 'tombstones'),
-        { [collectionName]: map[collectionName] },
-        { merge: true }
-      ).catch(() => {});
+      markTombstonesSyncPending();
+      if (!isWriteQuotaExhausted) {
+        setDoc(
+          doc(db, 'application_settings', 'tombstones'),
+          { [collectionName]: map[collectionName] },
+          { merge: true }
+        )
+          .then(() => {
+            clearTombstonesSyncPending();
+          })
+          .catch(() => {});
+      }
     }
   } catch {}
 }
@@ -337,11 +422,21 @@ const MASTER_SYNCED_AT_KEY = 'erapor_master_synced_at_ms_v1';
 const MASTER_VERSION_KEY = 'erapor_master_version_seen_v1';
 const PENDING_MASTER_COLLECTIONS_KEY = 'erapor_pending_master_collections_v1';
 
+export function getPendingMasterCollections(): string[] {
+  try {
+    const raw = localStorage.getItem(PENDING_MASTER_COLLECTIONS_KEY);
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
 export function markPendingMasterCollection(collectionName: string): void {
   if (!collectionName) return;
   try {
-    const raw = localStorage.getItem(PENDING_MASTER_COLLECTIONS_KEY);
-    const list: string[] = raw ? JSON.parse(raw) : [];
+    const list = getPendingMasterCollections();
     if (!list.includes(collectionName)) {
       list.push(collectionName);
       localStorage.setItem(PENDING_MASTER_COLLECTIONS_KEY, JSON.stringify(list));
@@ -352,9 +447,8 @@ export function markPendingMasterCollection(collectionName: string): void {
 export function clearPendingMasterCollection(collectionName: string): void {
   if (!collectionName) return;
   try {
-    const raw = localStorage.getItem(PENDING_MASTER_COLLECTIONS_KEY);
-    if (!raw) return;
-    const list: string[] = JSON.parse(raw);
+    const list = getPendingMasterCollections();
+    if (list.length === 0) return;
     const filtered = list.filter((c) => c !== collectionName);
     if (filtered.length === 0) {
       localStorage.removeItem(PENDING_MASTER_COLLECTIONS_KEY);
@@ -366,14 +460,71 @@ export function clearPendingMasterCollection(collectionName: string): void {
 
 export function hasPendingMasterCollection(collectionName: string): boolean {
   if (!collectionName) return false;
+  return getPendingMasterCollections().includes(collectionName);
+}
+
+export function clearAllPendingMasterCollections(): void {
   try {
-    const raw = localStorage.getItem(PENDING_MASTER_COLLECTIONS_KEY);
-    if (!raw) return false;
-    const list: string[] = JSON.parse(raw);
-    return Array.isArray(list) && list.includes(collectionName);
-  } catch {
-    return false;
+    localStorage.removeItem(PENDING_MASTER_COLLECTIONS_KEY);
+  } catch {}
+}
+
+export async function syncPendingTombstonesAndDeletesDirect(): Promise<number> {
+  if (isWriteQuotaExhausted) return 0;
+  let syncedOps = 0;
+
+  try {
+    await withTimeout(ensureFirebaseAuth(), 8000).catch(() => {});
+
+    const hasPendingTombstones = (() => {
+      try {
+        return localStorage.getItem(PENDING_TOMBSTONES_SYNC_KEY) === 'true';
+      } catch {
+        return false;
+      }
+    })();
+
+    if (hasPendingTombstones) {
+      const tombstones = getDeletedEntityIds();
+      if (Object.keys(tombstones).length > 0) {
+        await withTimeout(
+          setDoc(doc(db, 'application_settings', 'tombstones'), cleanForFirestore(tombstones), { merge: true }),
+          15000
+        );
+        syncedOps += 1;
+      }
+      clearTombstonesSyncPending();
+    }
+
+    const pendingDeletes = getPendingDocDeletesMap();
+    const deleteCollections = Object.keys(pendingDeletes);
+    for (const collName of deleteCollections) {
+      const ids = Array.isArray(pendingDeletes[collName]) ? pendingDeletes[collName] : [];
+      if (ids.length === 0) {
+        clearPendingDocDeletes(collName);
+        continue;
+      }
+      const BATCH_SIZE = 350;
+      for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+        const chunk = ids.slice(i, i + BATCH_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((id) => {
+          batch.delete(doc(db, collName, sanitizeDocId(id)));
+        });
+        await withTimeout(batch.commit(), 20000);
+        syncedOps += chunk.length;
+      }
+      clearPendingDocDeletes(collName, ids);
+    }
+  } catch (err: any) {
+    if (isQuotaExceededError(err)) {
+      await markQuotaExceeded(err?.message, 'write');
+    } else {
+      console.warn('syncPendingTombstonesAndDeletesDirect warning:', err?.message || err);
+    }
   }
+
+  return syncedOps;
 }
 
 export function bumpCloudAppStateMeta(options?: { masterUpdated?: boolean; updatedBy?: string }): void {
@@ -1319,6 +1470,9 @@ export async function fetchFromFirestoreCacheOnly(): Promise<Partial<AppDatabase
       teachersSnap,
       classroomsSnap,
       subjectsSnap,
+      curriculaSnap,
+      usersSnap,
+      teachingAssignmentsSnap,
       scoresSnap,
       attendanceSnap,
       notesSnap,
@@ -1337,13 +1491,20 @@ export async function fetchFromFirestoreCacheOnly(): Promise<Partial<AppDatabase
       kokurikulerGroupsSnap,
       kokurikulerActivitiesSnap,
       kokurikulerScoresSnap,
-      kokurikulerDescriptionsSnap
+      kokurikulerDescriptionsSnap,
+      academicYearsSnap,
+      studentMutationsSnap,
+      studentAchievementsSnap,
+      kokurikulerProjectsSnap
     ] = await Promise.all([
       getDocFromCache(doc(db, 'schools', 'smpn1rangsang')).catch(() => null),
       getDocsFromCache(collection(db, 'students')).catch(() => null),
       getDocsFromCache(collection(db, 'teachers')).catch(() => null),
       getDocsFromCache(collection(db, 'classrooms')).catch(() => null),
       getDocsFromCache(collection(db, 'subjects')).catch(() => null),
+      getDocsFromCache(collection(db, 'curricula')).catch(() => null),
+      getDocsFromCache(collection(db, 'users')).catch(() => null),
+      getDocsFromCache(collection(db, 'teaching_assignments')).catch(() => null),
       getDocsFromCache(collection(db, 'assessment_scores')).catch(() => null),
       getDocsFromCache(collection(db, 'attendance')).catch(() => null),
       getDocsFromCache(collection(db, 'homeroom_notes')).catch(() => null),
@@ -1362,7 +1523,11 @@ export async function fetchFromFirestoreCacheOnly(): Promise<Partial<AppDatabase
       getDocsFromCache(collection(db, 'kokurikuler_groups')).catch(() => null),
       getDocsFromCache(collection(db, 'kokurikuler_activities')).catch(() => null),
       getDocsFromCache(collection(db, 'kokurikuler_scores')).catch(() => null),
-      getDocsFromCache(collection(db, 'kokurikuler_descriptions')).catch(() => null)
+      getDocsFromCache(collection(db, 'kokurikuler_descriptions')).catch(() => null),
+      getDocsFromCache(collection(db, 'academic_years')).catch(() => null),
+      getDocsFromCache(collection(db, 'student_mutations')).catch(() => null),
+      getDocsFromCache(collection(db, 'student_achievements')).catch(() => null),
+      getDocsFromCache(collection(db, 'kokurikuler_projects')).catch(() => null)
     ]);
 
     const hasCachedScores =
@@ -1396,6 +1561,11 @@ export async function fetchFromFirestoreCacheOnly(): Promise<Partial<AppDatabase
         ? { classrooms: sortClassrooms(classroomsSnap.docs.map((d) => d.data() as Classroom)) }
         : {}),
       ...(subjectsSnap && !subjectsSnap.empty ? { subjects: subjectsSnap.docs.map((d) => d.data() as Subject) } : {}),
+      ...(curriculaSnap && !curriculaSnap.empty ? { curricula: curriculaSnap.docs.map((d) => d.data() as Curriculum) } : {}),
+      ...(usersSnap && !usersSnap.empty ? { users: usersSnap.docs.map((d) => d.data() as User) } : {}),
+      ...(teachingAssignmentsSnap && !teachingAssignmentsSnap.empty
+        ? { teachingAssignments: teachingAssignmentsSnap.docs.map((d) => d.data() as TeachingAssignment) }
+        : {}),
       ...(scoresSnap && !scoresSnap.empty ? { scores: scoresSnap.docs.map((d) => d.data() as AssessmentScore) } : {}),
       ...(attendanceSnap && !attendanceSnap.empty
         ? { attendance: attendanceSnap.docs.map((d) => d.data() as Attendance) }
@@ -1446,6 +1616,18 @@ export async function fetchFromFirestoreCacheOnly(): Promise<Partial<AppDatabase
         : {}),
       ...(kokurikulerDescriptionsSnap && !kokurikulerDescriptionsSnap.empty
         ? { kokurikulerDescriptions: kokurikulerDescriptionsSnap.docs.map((d) => d.data() as KokurikulerDescription) }
+        : {}),
+      ...(academicYearsSnap && !academicYearsSnap.empty
+        ? { academicYears: academicYearsSnap.docs.map((d) => d.data() as AcademicYearPeriod) }
+        : {}),
+      ...(studentMutationsSnap && !studentMutationsSnap.empty
+        ? { studentMutations: studentMutationsSnap.docs.map((d) => d.data() as StudentMutation) }
+        : {}),
+      ...(studentAchievementsSnap && !studentAchievementsSnap.empty
+        ? { studentAchievements: studentAchievementsSnap.docs.map((d) => d.data() as StudentAchievement) }
+        : {}),
+      ...(kokurikulerProjectsSnap && !kokurikulerProjectsSnap.empty
+        ? { kokurikulerProjects: kokurikulerProjectsSnap.docs.map((d) => d.data() as KokurikulerProject) }
         : {})
     };
   } catch {
@@ -1545,7 +1727,11 @@ export async function fetchFromFirestoreDetailed(
       assessmentPolicyRes,
       chaptersRes,
       summativePlansRes,
-      dailyAssessmentsRes
+      dailyAssessmentsRes,
+      academicYearsRes,
+      studentMutationsRes,
+      studentAchievementsRes,
+      kokurikulerProjectsRes
     ] = await withTimeout(
       Promise.all([
         skipMasterFetch ? skippedRes() : safeQuery(getDoc(doc(db, 'schools', 'smpn1rangsang'))),
@@ -1577,7 +1763,11 @@ export async function fetchFromFirestoreDetailed(
         safeQuery(getDoc(doc(db, 'application_settings', 'assessment_policy'))),
         safeQuery(getDocs(collection(db, 'summative_chapters'))),
         safeQuery(getDocs(collection(db, 'summative_plans'))),
-        safeQuery(getDocs(query(collection(db, 'application_settings'), where('docType', '==', 'penilaian_harian'))))
+        safeQuery(getDocs(query(collection(db, 'application_settings'), where('docType', '==', 'penilaian_harian')))),
+        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'academic_years'))),
+        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'student_mutations'))),
+        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'student_achievements'))),
+        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_projects')))
       ]),
       25000
     );
@@ -1612,7 +1802,11 @@ export async function fetchFromFirestoreDetailed(
       assessmentPolicyRes,
       chaptersRes,
       summativePlansRes,
-      dailyAssessmentsRes
+      dailyAssessmentsRes,
+      academicYearsRes,
+      studentMutationsRes,
+      studentAchievementsRes,
+      kokurikulerProjectsRes
     ];
 
     const executedResults = allResults.filter((r) => !(r.ok && r.value === null));
@@ -1815,6 +2009,18 @@ export async function fetchFromFirestoreDetailed(
               .map((d) => d.data() as DailyAssessmentRecord)
               .filter((r) => Boolean(r && r.id))
           }
+        : {}),
+      ...(academicYearsRes.ok && academicYearsRes.value
+        ? { academicYears: academicYearsRes.value.docs.map((d) => d.data() as AcademicYearPeriod) }
+        : {}),
+      ...(studentMutationsRes.ok && studentMutationsRes.value
+        ? { studentMutations: studentMutationsRes.value.docs.map((d) => d.data() as StudentMutation) }
+        : {}),
+      ...(studentAchievementsRes.ok && studentAchievementsRes.value
+        ? { studentAchievements: studentAchievementsRes.value.docs.map((d) => d.data() as StudentAchievement) }
+        : {}),
+      ...(kokurikulerProjectsRes.ok && kokurikulerProjectsRes.value
+        ? { kokurikulerProjects: kokurikulerProjectsRes.value.docs.map((d) => d.data() as KokurikulerProject) }
         : {})
     };
     return { status: 'success', data };
@@ -2083,7 +2289,7 @@ export async function saveScoresToFirestoreDirect(
       status: 'LOCAL_ONLY_QUOTA',
       count: 0,
       quotaExceeded: true,
-      message: 'Kuota harian Cloud Firebase tercapai. Data hanya tersimpan di browser dan BELUM masuk ke server.'
+      message: 'Kuota harian Cloud Firebase tercapai. Data nilai tersimpan aman di browser & akan otomatis dikirim ke Cloud saat kuota pulih (~15.00 WIB).'
     };
   }
 
@@ -2162,7 +2368,7 @@ export async function saveScoresToFirestoreDirect(
         status: 'LOCAL_ONLY_QUOTA',
         count: 0,
         quotaExceeded: true,
-        message: 'Batas kuota harian Firebase tercapai. Data hanya tersimpan lokal dan gagal masuk ke server.',
+        message: 'Batas kuota harian Cloud Firebase tercapai. Data tersimpan aman di penyimpanan lokal browser & otomatis disinkronkan saat kuota pulih (~15.00 WIB).',
         error: err?.message || 'quota-exceeded'
       };
     }
@@ -2224,7 +2430,7 @@ export async function surgicalSync(
         success: false,
         savedToServer: false,
         quotaExceeded: true,
-        error: 'Kuota harian Cloud Firebase tercapai. Data gagal masuk ke server.'
+        error: 'Kuota harian Cloud Firebase tercapai. Data tersimpan aman di penyimpanan lokal browser.'
       };
     }
     console.warn(`Surgical sync failed for ${collectionName}/${docId}:`, err);
@@ -2302,7 +2508,7 @@ export async function saveBatchToFirestoreDirect<T extends { id: string }>(
         status: 'LOCAL_ONLY_QUOTA',
         count: 0,
         quotaExceeded: true,
-        message: 'Batas kuota harian Cloud Firebase tercapai. Data gagal masuk ke server.',
+        message: 'Batas kuota harian Cloud Firebase tercapai. Data tersimpan aman di browser & akan otomatis disinkronkan saat kuota pulih (~15.00 WIB).',
         error: err?.message || 'quota-exceeded'
       };
     }
@@ -2327,10 +2533,12 @@ export async function saveBatchToFirestoreDirect<T extends { id: string }>(
  */
 export async function deleteDocFromFirestore(collectionName: string, docId: string): Promise<boolean> {
   addDeletedEntityId(collectionName, docId);
+  queuePendingDocDeletes(collectionName, [docId]);
   if (isWriteQuotaExhausted) return true;
   try {
     await withTimeout(ensureFirebaseAuth(), 8000).catch(() => {});
     await withTimeout(deleteDoc(doc(db, collectionName, sanitizeDocId(docId))), 10000);
+    clearPendingDocDeletes(collectionName, [docId]);
     return true;
   } catch (err: any) {
     if (isQuotaExceededError(err)) {
@@ -2350,6 +2558,7 @@ export async function deleteBatchFromFirestoreDirect(
   const uniqueIds = Array.from(new Set(docIds.filter(Boolean)));
   if (uniqueIds.length === 0) return true;
   uniqueIds.forEach((id) => addDeletedEntityId(collectionName, id));
+  queuePendingDocDeletes(collectionName, uniqueIds);
   if (isWriteQuotaExhausted) return true;
 
   try {
@@ -2363,6 +2572,7 @@ export async function deleteBatchFromFirestoreDirect(
       });
       await withTimeout(batch.commit(), 20000);
     }
+    clearPendingDocDeletes(collectionName, uniqueIds);
     return true;
   } catch (err: any) {
     if (isQuotaExceededError(err)) {

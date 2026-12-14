@@ -324,12 +324,20 @@ export const loadDatabase = (): AppDatabase => {
         studentMutations: initialStudentMutations,
         studentAchievements: initialStudentAchievements,
         kokurikulerProjects: initialKokurikulerProjects,
-        kokurikulerDimensions: OFFICIAL_KOKURIKULER_DIMENSIONS,
+          kokurikulerDimensions: OFFICIAL_KOKURIKULER_DIMENSIONS,
         kokurikulerThemes: OFFICIAL_KOKURIKULER_THEMES,
-        kokurikulerGroups: [],
-        kokurikulerActivities: [],
-        kokurikulerScores: [],
-        kokurikulerDescriptions: [],
+        kokurikulerGroups: Array.isArray(emergencyScores?.kokurikulerGroups)
+          ? emergencyScores.kokurikulerGroups
+          : [],
+        kokurikulerActivities: Array.isArray(emergencyScores?.kokurikulerActivities)
+          ? emergencyScores.kokurikulerActivities
+          : [],
+        kokurikulerScores: Array.isArray(emergencyScores?.kokurikulerScores)
+          ? emergencyScores.kokurikulerScores
+          : [],
+        kokurikulerDescriptions: Array.isArray(emergencyScores?.kokurikulerDescriptions)
+          ? emergencyScores.kokurikulerDescriptions
+          : [],
         dailyAssessments: Array.isArray(emergencyScores?.dailyAssessments)
           ? emergencyScores.dailyAssessments
           : [],
@@ -350,18 +358,21 @@ export const loadDatabase = (): AppDatabase => {
       (Array.isArray(parsed.scores) && parsed.scores.length > 0) ||
       (Array.isArray(parsed.formativeAssessments) && parsed.formativeAssessments.length > 0) ||
       (Array.isArray(parsed.summativeAssessments) && parsed.summativeAssessments.length > 0) ||
-      (Array.isArray(parsed.dailyAssessments) && parsed.dailyAssessments.length > 0);
+      (Array.isArray(parsed.dailyAssessments) && parsed.dailyAssessments.length > 0) ||
+      (Array.isArray(parsed.kokurikulerScores) && parsed.kokurikulerScores.length > 0) ||
+      (Array.isArray(parsed.kokurikulerDescriptions) && parsed.kokurikulerDescriptions.length > 0) ||
+      (Array.isArray(parsed.attendance) && parsed.attendance.length > 0) ||
+      (Array.isArray(parsed.studentExtracurriculars) && parsed.studentExtracurriculars.length > 0) ||
+      (Array.isArray(parsed.homeroomNotes) && parsed.homeroomNotes.length > 0);
     if (hasParsedScoreData) {
       setScoresClearedLocally(false);
     } else if (isScoresClearedLocally() || Boolean(parsed?.assessmentPolicy?.scoresClearedAt)) {
       setScoresClearedLocally(true);
     }
 
-    // Automatically advance academic year if autoAcademicYear is true
+    // Preserve locally chosen academic year & semester (only auto-advance if autoAcademicYear is enabled)
     const activeProfile = syncProfileAcademicYear({
-      ...(parsed.schoolProfile || initialSchoolProfile),
-      activeAcademicYear: '2026/2027',
-      activeSemester: 'Ganjil'
+      ...(parsed.schoolProfile || initialSchoolProfile)
     });
 
     // Ensure all students have valid parent names populated from initialData if missing
@@ -385,14 +396,14 @@ export const loadDatabase = (): AppDatabase => {
       ? parsed.studentExtracurriculars
       : [];
 
-    // Recover from emergency score backup if main cache lost scores without explicit purge
+    // Recover from emergency backup if main cache lost operational data without explicit purge
     let emergencyFallback: any = null;
-    if (scores.length === 0 && !isScoresClearedLocally()) {
+    if (!hasParsedScoreData && !isScoresClearedLocally()) {
       try {
         const rawBackup = localStorage.getItem(SCORES_EMERGENCY_BACKUP_KEY);
         if (rawBackup) {
           emergencyFallback = JSON.parse(rawBackup);
-          if (Array.isArray(emergencyFallback?.scores) && emergencyFallback.scores.length > 0) {
+          if (scores.length === 0 && Array.isArray(emergencyFallback?.scores) && emergencyFallback.scores.length > 0) {
             scores = emergencyFallback.scores;
           }
           if (attendance.length === 0 && Array.isArray(emergencyFallback?.attendance)) {
@@ -476,10 +487,30 @@ export const loadDatabase = (): AppDatabase => {
         kokurikulerThemes: parsed.kokurikulerThemes?.length
           ? parsed.kokurikulerThemes
           : OFFICIAL_KOKURIKULER_THEMES,
-        kokurikulerGroups: Array.isArray(parsed.kokurikulerGroups) ? parsed.kokurikulerGroups : [],
-        kokurikulerActivities: Array.isArray(parsed.kokurikulerActivities) ? parsed.kokurikulerActivities : [],
-        kokurikulerScores: Array.isArray(parsed.kokurikulerScores) ? parsed.kokurikulerScores : [],
-        kokurikulerDescriptions: Array.isArray(parsed.kokurikulerDescriptions) ? parsed.kokurikulerDescriptions : [],
+        kokurikulerGroups:
+          Array.isArray(parsed.kokurikulerGroups) && parsed.kokurikulerGroups.length > 0
+            ? parsed.kokurikulerGroups
+            : Array.isArray(emergencyFallback?.kokurikulerGroups)
+            ? emergencyFallback.kokurikulerGroups
+            : [],
+        kokurikulerActivities:
+          Array.isArray(parsed.kokurikulerActivities) && parsed.kokurikulerActivities.length > 0
+            ? parsed.kokurikulerActivities
+            : Array.isArray(emergencyFallback?.kokurikulerActivities)
+            ? emergencyFallback.kokurikulerActivities
+            : [],
+        kokurikulerScores:
+          Array.isArray(parsed.kokurikulerScores) && parsed.kokurikulerScores.length > 0
+            ? parsed.kokurikulerScores
+            : Array.isArray(emergencyFallback?.kokurikulerScores)
+            ? emergencyFallback.kokurikulerScores
+            : [],
+        kokurikulerDescriptions:
+          Array.isArray(parsed.kokurikulerDescriptions) && parsed.kokurikulerDescriptions.length > 0
+            ? parsed.kokurikulerDescriptions
+            : Array.isArray(emergencyFallback?.kokurikulerDescriptions)
+            ? emergencyFallback.kokurikulerDescriptions
+            : [],
         dailyAssessments:
           Array.isArray(parsed.dailyAssessments) && parsed.dailyAssessments.length > 0
             ? parsed.dailyAssessments
@@ -573,9 +604,9 @@ const buildCompactStoragePayload = (db: AppDatabase, stripImages: boolean): AppD
     scores: compactScores,
     auditLogs: Array.isArray(db.auditLogs) ? db.auditLogs.slice(0, 30) : [],
     notifications: Array.isArray(db.notifications) ? db.notifications.slice(0, 30) : [],
-    descriptionBank: [],
-    kokurikulerDimensions: [],
-    kokurikulerThemes: []
+    descriptionBank: stripImages ? [] : db.descriptionBank,
+    kokurikulerDimensions: stripImages ? [] : db.kokurikulerDimensions,
+    kokurikulerThemes: stripImages ? [] : db.kokurikulerThemes
   };
 };
 
@@ -585,7 +616,12 @@ const saveEmergencyScoresBackup = (db: AppDatabase): void => {
       (db.scores?.length || 0) > 0 ||
       (db.formativeAssessments?.length || 0) > 0 ||
       (db.summativeAssessments?.length || 0) > 0 ||
-      (db.dailyAssessments?.length || 0) > 0;
+      (db.dailyAssessments?.length || 0) > 0 ||
+      (db.kokurikulerScores?.length || 0) > 0 ||
+      (db.kokurikulerDescriptions?.length || 0) > 0 ||
+      (db.attendance?.length || 0) > 0 ||
+      (db.studentExtracurriculars?.length || 0) > 0 ||
+      (db.homeroomNotes?.length || 0) > 0;
     if (!hasScoreData) return;
 
     setScoresClearedLocally(false);
@@ -610,6 +646,10 @@ const saveEmergencyScoresBackup = (db: AppDatabase): void => {
         attendance: db.attendance || [],
         homeroomNotes: db.homeroomNotes || [],
         studentExtracurriculars: db.studentExtracurriculars || [],
+        kokurikulerGroups: db.kokurikulerGroups || [],
+        kokurikulerActivities: db.kokurikulerActivities || [],
+        kokurikulerScores: db.kokurikulerScores || [],
+        kokurikulerDescriptions: db.kokurikulerDescriptions || [],
         savedAt: new Date().toISOString()
       })
     );

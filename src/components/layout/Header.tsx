@@ -207,7 +207,7 @@ export const Header: React.FC<HeaderProps> = ({
                   ? handleReconnect
                   : onTriggerSync
               }
-              className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition shadow-2xs ${
+              className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition shadow-2xs shrink-0 ${
                 cloudSyncState.status === 'quota_exceeded'
                   ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
                   : cloudSyncState.status === 'syncing'
@@ -275,6 +275,8 @@ export const Header: React.FC<HeaderProps> = ({
                 <Clock className="w-3.5 h-3.5 text-blue-600" />
               ) : lastSaveStatus.status === 'SAVED_SERVER' ? (
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              ) : lastSaveStatus.status === 'LOCAL_ONLY_QUOTA' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-amber-600" />
               ) : (
                 <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
               )}
@@ -501,8 +503,8 @@ export const Header: React.FC<HeaderProps> = ({
               <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-start gap-2.5">
                 <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
                 <div>
-                  <span className="font-bold text-emerald-950 block">Data & Nilai Anda 100% Aman:</span>
-                  Semua input nilai mata pelajaran, rekapitulasi absensi, dan data rapor yang Anda simpan tersimpan langsung dan permanen di penyimpanan peramban lokal (LocalStorage). Data tidak akan hilang saat halaman disegarkan atau saat Anda membuka kembali e-Rapor.
+                  <span className="font-bold text-emerald-950 block">Seluruh Data Aplikasi 100% Aman:</span>
+                  Semua perubahan di seluruh menu aplikasi — nilai intrakurikuler, deskripsi otomatis, penilaian harian, kokurikuler, ekstrakurikuler, absensi, catatan wali kelas, hingga data master &amp; pengaturan — tersimpan langsung dan aman di penyimpanan peramban lokal (LocalStorage). Tampilan tetap terjaga saat halaman disegarkan dan akan otomatis masuk ke Cloud Firebase saat kuota reset (~15.00 WIB).
                 </div>
               </div>
 

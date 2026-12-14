@@ -86,6 +86,7 @@ import {
   exportDailyBlankoPdf,
   parseDailyBlankoExcelBuffer
 } from '../services/dailyAssessmentExcelPdfService';
+import { isQuotaExhaustedNow } from '../services/firebaseSync';
 
 interface PenilaianHarianViewProps {
   school: SchoolProfile;
@@ -384,15 +385,34 @@ export const PenilaianHarianView: React.FC<PenilaianHarianViewProps> = ({
   const [draftRecord, setDraftRecord] = useState<DailyAssessmentRecord | null>(null);
   const [rawCellInputs, setRawCellInputs] = useState<Record<string, Record<string, string>>>({});
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const hasUnsavedChangesRef = useRef(false);
+  const prevDraftContextRef = useRef<string>('');
   const [editingColId, setEditingColId] = useState<string | null>(null);
   const [editingColName, setEditingColName] = useState('');
   const [banner, setBanner] = useState<{ type: 'success' | 'warning' | 'error' | 'info'; text: string } | null>(null);
 
+  useEffect(() => {
+    hasUnsavedChangesRef.current = hasUnsavedChanges;
+  }, [hasUnsavedChanges]);
+
   // Sync draft state when context or persisted cloud data changes (if user doesn't have local unsaved edits)
   useEffect(() => {
+    const targetContextKey =
+      selectedSubjectId && selectedClassId
+        ? `${contextId}::${selectedYear}::${selectedSemester}`
+        : '';
+    const isContextChanged = prevDraftContextRef.current !== targetContextKey;
+
+    if (!isContextChanged && hasUnsavedChangesRef.current) {
+      return;
+    }
+
+    prevDraftContextRef.current = targetContextKey;
+
     if (!selectedSubjectId || !selectedClassId) {
       setDraftRecord(null);
       setRawCellInputs({});
+      hasUnsavedChangesRef.current = false;
       setHasUnsavedChanges(false);
       return;
     }
@@ -421,6 +441,7 @@ export const PenilaianHarianView: React.FC<PenilaianHarianViewProps> = ({
       });
     });
     setRawCellInputs(initialRaw);
+    hasUnsavedChangesRef.current = false;
     setHasUnsavedChanges(false);
     setEditingColId(null);
   }, [
@@ -711,12 +732,16 @@ export const PenilaianHarianView: React.FC<PenilaianHarianViewProps> = ({
     };
 
     const res = await onSaveDailyRecord(recordToSave);
+    hasUnsavedChangesRef.current = false;
     setHasUnsavedChanges(false);
+    const isLocalMode = isQuotaExhaustedNow() || (typeof navigator !== 'undefined' && !navigator.onLine);
     setBanner({
-      type: res && !res.success ? 'warning' : 'success',
+      type: res && !res.success && !isLocalMode ? 'warning' : 'success',
       text:
         (res && res.message) ||
-        'Nilai Penilaian Harian dan pemetaan BAB berhasil disimpan ke Firebase.'
+        (isLocalMode
+          ? 'Nilai Penilaian Harian tersimpan aman di penyimpanan lokal browser dan akan otomatis disinkronkan ke Cloud saat kuota pulih (~15.00 WIB).'
+          : 'Nilai Penilaian Harian dan pemetaan BAB berhasil disimpan ke Firebase.')
     });
   };
 
