@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortStudentsAlphabetically } from '../utils/studentSort';
+import { formatDisplayDate } from '../utils/dateFormat';
 import {
   getElectiveHistoryRows,
   getOfficialTranscriptSubjects
@@ -663,7 +664,7 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
               </div>
               <div className="flex justify-between py-0.5">
                 <span className="text-slate-500">Tempat, Tanggal Lahir:</span>
-                <span className="font-medium">{currentStudent.pob}, {currentStudent.dob}</span>
+                <span className="font-medium">{currentStudent.pob}, {formatDisplayDate(currentStudent.dob)}</span>
               </div>
               <div className="flex justify-between py-0.5">
                 <span className="text-slate-500">Sekolah Asal:</span>
@@ -844,7 +845,7 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
               </div>
               <div className="flex justify-between py-0.5">
                 <span className="text-slate-500">Tempat, Tanggal Lahir:</span>
-                <span className="font-medium">{currentStudent.pob}, {currentStudent.dob}</span>
+                <span className="font-medium">{currentStudent.pob}, {formatDisplayDate(currentStudent.dob)}</span>
               </div>
             </div>
 

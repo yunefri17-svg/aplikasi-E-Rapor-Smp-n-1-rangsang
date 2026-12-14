@@ -172,3 +172,17 @@ export function normalizeDateToIso(raw: string | number | Date | null | undefine
 
   return '';
 }
+
+/**
+ * Formats ISO date (YYYY-MM-DD) or raw date string into Indonesian display format: DD-MM-YYYY (e.g. 29-08-2013).
+ */
+export function formatDisplayDate(raw: string | null | undefined): string {
+  if (!raw) return '-';
+  const iso = normalizeDateToIso(raw);
+  if (!iso) return String(raw);
+  const parts = iso.split('-');
+  if (parts.length !== 3) return String(raw);
+  const [year, month, day] = parts;
+  return `${day}-${month}-${year}`;
+}
+

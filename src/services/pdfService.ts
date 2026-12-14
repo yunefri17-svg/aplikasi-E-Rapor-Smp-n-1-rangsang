@@ -20,6 +20,7 @@ import {
 } from '../types/erapor';
 import { getTutWuriHandayaniDataUrl } from '../components/common/TutWuriHandayaniLogo';
 import { sortSubjects } from '../utils/subjectSort';
+import { formatDisplayDate } from '../utils/dateFormat';
 import { getSubdimensionMap } from '../utils/kokurikulerHelper';
 import {
   buildPdfExtracurricularTableBody,
@@ -244,7 +245,7 @@ export const buildStudentBiodataPage = (
   const rows = [
     ['1.', 'Nama Peserta Didik (Lengkap)', ':', student.name],
     ['2.', 'Nomor Induk Siswa Nasional', ':', student.nisn || '-'],
-    ['3.', 'Tempat Tanggal Lahir', ':', `${student.pob || '-'}, ${student.dob || '-'}`],
+    ['3.', 'Tempat Tanggal Lahir', ':', `${student.pob || '-'}, ${formatDisplayDate(student.dob)}`],
     ['4.', 'Jenis Kelamin', ':', student.gender === 'L' ? 'Laki-laki' : 'Perempuan'],
     ['5.', 'Agama', ':', student.religion || '-'],
     ['6.', 'Status dalam keluarga', ':', familyStatus],
@@ -1533,7 +1534,7 @@ export const buildElectiveTranscriptPDFDoc = (opts: ElectiveTranscriptPDFOptions
   // Identity
   const identityRows = [
     ['Nama Peserta Didik', ':', student.name, 'NIS / NISN', ':', `${student.nis || '-'} / ${student.nisn || '-'}`],
-    ['Kelas Saat Ini', ':', classroom?.name || '-', 'Tempat, Tgl Lahir', ':', `${student.pob || '-'}, ${student.dob || '-'}`]
+    ['Kelas Saat Ini', ':', classroom?.name || '-', 'Tempat, Tgl Lahir', ':', `${student.pob || '-'}, ${formatDisplayDate(student.dob)}`]
   ];
 
   autoTable(doc, {

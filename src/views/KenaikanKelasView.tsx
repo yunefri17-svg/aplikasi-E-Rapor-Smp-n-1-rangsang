@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
 import { sortClassrooms } from '../utils/classroomSort';
+import { formatDisplayDate } from '../utils/dateFormat';
 
 interface KenaikanKelasViewProps {
   classrooms: Classroom[];
@@ -1173,7 +1174,7 @@ export const KenaikanKelasView: React.FC<KenaikanKelasViewProps> = ({
                         <td className="px-4 py-3 font-mono text-slate-600">{std.nisn}</td>
                         <td className="px-4 py-3 font-bold text-slate-800">{std.name}</td>
                         <td className="px-4 py-3 text-slate-600">
-                          {std.pob}, {std.dob}
+                          {std.pob}, {formatDisplayDate(std.dob)}
                         </td>
                         <td className="px-4 py-3 text-slate-600">{std.fatherName || std.motherName || '-'}</td>
                         <td className="px-4 py-3 text-center">

@@ -2,8 +2,7 @@ import { initializeApp, getApps, getApp, setLogLevel } from 'firebase/app';
 import {
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
   Firestore
 } from 'firebase/firestore';
 import { getAuth, Auth } from 'firebase/auth';
@@ -70,23 +69,48 @@ export function handleFirestoreError(
 // Initialize Firebase App singleton
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
-// Initialize Firestore with IndexedDB persistent cache + custom databaseId
+// Initialize Firestore with memory cache + eager garbage collection to avoid localStorage QuotaExceededError
 function initFirestoreInstance(): Firestore {
   const dbId = firebaseConfig.firestoreDatabaseId;
   try {
-    if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+    if (typeof window !== 'undefined') {
+      // Clean up only internal Firebase SDK localStorage cache keys (never touch app 'erapor_*' keys)
+      try {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const key = localStorage.key(i);
+          if (key && !key.startsWith('erapor_') && (key.startsWith('firestore_') || key.startsWith('firebase:'))) {
+            localStorage.removeItem(key);
+          }
+        }
+      } catch {
+        // Ignore localStorage cleanup errors
+      }
+
+      // Clean up any IndexedDB firestore databases
+      try {
+        if (typeof indexedDB !== 'undefined' && indexedDB.databases) {
+          indexedDB.databases().then((dbs) => {
+            dbs.forEach((dbInfo) => {
+              if (dbInfo.name && (dbInfo.name.includes('firestore') || dbInfo.name.includes('firebase'))) {
+                indexedDB.deleteDatabase(dbInfo.name);
+              }
+            });
+          }).catch(() => {});
+        }
+      } catch {
+        // Ignore
+      }
+
+      const cacheSettings = {
+        localCache: memoryLocalCache()
+      };
+
       return dbId
-        ? initializeFirestore(
-            firebaseApp,
-            { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) },
-            dbId
-          )
-        : initializeFirestore(firebaseApp, {
-            localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
-          });
+        ? initializeFirestore(firebaseApp, cacheSettings, dbId)
+        : initializeFirestore(firebaseApp, cacheSettings);
     }
   } catch {
-    // Fallback when already initialized (e.g. HMR) or IndexedDB unavailable
+    // Fallback when already initialized (e.g. HMR)
   }
   return dbId ? getFirestore(firebaseApp, dbId) : getFirestore(firebaseApp);
 }

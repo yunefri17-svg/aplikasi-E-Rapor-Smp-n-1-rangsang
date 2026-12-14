@@ -35,6 +35,7 @@ import {
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortStudentsAlphabetically } from '../utils/studentSort';
 import { sortSubjects } from '../utils/subjectSort';
+import { formatDisplayDate } from '../utils/dateFormat';
 import {
   ensureElectiveCodingSubject,
   getElectiveHistoryRows,
@@ -386,7 +387,7 @@ export const BukuIndukView: React.FC<BukuIndukViewProps> = ({
                     </div>
                     <div className="flex justify-between py-1 border-b border-slate-100">
                       <span className="text-slate-500">3. Tempat, Tgl Lahir:</span>
-                      <span className="font-semibold">{activeStudent.pob}, {activeStudent.dob}</span>
+                      <span className="font-semibold">{activeStudent.pob}, {formatDisplayDate(activeStudent.dob)}</span>
                     </div>
                     <div className="flex justify-between py-1 border-b border-slate-100">
                       <span className="text-slate-500">4. Agama:</span>
@@ -743,7 +744,7 @@ export const BukuIndukView: React.FC<BukuIndukViewProps> = ({
                     </div>
                     <div className="flex justify-between border-b border-slate-100 py-0.5">
                       <span className="text-slate-500">Tempat, Tgl Lahir:</span>
-                      <span>{std.pob}, {std.dob}</span>
+                      <span>{std.pob}, {formatDisplayDate(std.dob)}</span>
                     </div>
                     <div className="flex justify-between border-b border-slate-100 py-0.5">
                       <span className="text-slate-500">Agama:</span>

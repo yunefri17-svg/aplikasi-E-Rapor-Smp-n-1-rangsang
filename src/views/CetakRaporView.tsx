@@ -43,6 +43,7 @@ import { TutWuriHandayaniLogo } from '../components/common/TutWuriHandayaniLogo'
 import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortSubjects } from '../utils/subjectSort';
+import { formatDisplayDate } from '../utils/dateFormat';
 import { resolveRaporCompetenceDisplay } from '../utils/tpAnalysisAndDescription';
 import { resolveStudentExtracurricularRows } from '../utils/extracurricularReportHelper';
 import {
@@ -728,7 +729,7 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
                       <td className="py-1 font-semibold text-slate-600 align-top">3.</td>
                       <td className="py-1 font-semibold text-slate-700 align-top">Tempat Tanggal Lahir</td>
                       <td className="py-1 font-bold text-slate-800 text-center align-top">:</td>
-                      <td className="py-1 text-slate-900 align-top pl-1">{currentStudent?.pob || '-'}, {currentStudent?.dob || '-'}</td>
+                      <td className="py-1 text-slate-900 align-top pl-1">{currentStudent?.pob || '-'}, {formatDisplayDate(currentStudent?.dob)}</td>
                     </tr>
                     <tr className="py-1">
                       <td className="py-1 font-semibold text-slate-600 align-top">4.</td>
