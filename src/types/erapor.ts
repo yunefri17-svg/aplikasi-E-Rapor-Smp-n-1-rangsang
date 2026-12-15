@@ -107,6 +107,7 @@ export interface SchoolProfile {
   activeSemester: 'Ganjil' | 'Genap';
   reportDate: string; // e.g. "20 Desember 2024"
   reportPlace: string; // e.g. "Tanjung Samak"
+  acceptedDateGrade7?: string; // Tanggal diterima siswa baru kelas VII (default: "16 Juni 2026")
   schoolLogo?: string;
   tutwuriLogo?: string;
   autoAcademicYear?: boolean; // If true, automatically advances academic year each year

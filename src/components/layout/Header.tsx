@@ -37,6 +37,7 @@ interface HeaderProps {
   allUsers: User[];
   notifications?: AppNotification[];
   onMarkNotificationRead?: (id: string) => void;
+  onMarkAllNotificationsRead?: (ids: string[]) => void;
   onToggleSidebar?: () => void;
   onOpenQuickSettings: () => void;
   activeDutyMode?: DutyMode;
@@ -64,6 +65,7 @@ export const Header: React.FC<HeaderProps> = ({
   allUsers,
   notifications = [],
   onMarkNotificationRead,
+  onMarkAllNotificationsRead,
   onToggleSidebar,
   onOpenQuickSettings,
   activeDutyMode,
@@ -87,17 +89,23 @@ export const Header: React.FC<HeaderProps> = ({
     setShowQuotaModal(false);
   };
 
-  // Filter notifications for current user
-  const userNotifs = notifications.filter((n) => {
-    if (n.recipientUserId && n.recipientUserId === currentUser.id) return true;
-    if (n.recipientUserId && currentUser.teacherId && n.recipientUserId === `usr-${currentUser.teacherId}`) return true;
-    if (currentUser.role === 'admin') return true;
-    if (currentUser.role === 'walikelas' && n.recipientRole === 'walikelas') return true;
-    if (currentUser.role === 'guru' && n.recipientRole === 'guru') return true;
-    return false;
-  });
+  // Filter and sort newest notifications first for current user
+  const userNotifs = notifications
+    .filter((n) => {
+      if (n.recipientUserId && n.recipientUserId === currentUser.id) return true;
+      if (n.recipientUserId && currentUser.teacherId && n.recipientUserId === `usr-${currentUser.teacherId}`) return true;
+      if (currentUser.role === 'admin') return true;
+      if (currentUser.role === 'walikelas' && n.recipientRole === 'walikelas') return true;
+      if (currentUser.role === 'guru' && n.recipientRole === 'guru') return true;
+      return false;
+    })
+    .slice()
+    .sort((a, b) =>
+      String(b.createdAt || b.timestamp || '').localeCompare(String(a.createdAt || a.timestamp || ''))
+    );
 
-  const unreadCount = userNotifs.filter((n) => !n.isRead).length;
+  const unreadNotifs = userNotifs.filter((n) => !n.isRead);
+  const unreadCount = unreadNotifs.length;
 
   const roleBadge = (role: UserRole) => {
     switch (role) {
@@ -303,7 +311,7 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <Bell className="w-5 h-5 text-slate-700" />
               {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center animate-bounce">
+                <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center animate-bounce">
                   {unreadCount}
                 </span>
               )}
@@ -312,16 +320,29 @@ export const Header: React.FC<HeaderProps> = ({
             {/* Notification Dropdown */}
             {showNotifDropdown && (
               <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-xl shadow-2xl border border-slate-200 py-2 z-50 animate-in fade-in slide-in-from-top-1">
-                <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between">
+                <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between gap-2">
                   <div className="font-bold text-xs text-slate-800 uppercase tracking-wider flex items-center space-x-1.5">
                     <Bell className="w-3.5 h-3.5 text-blue-600" />
                     <span>Notifikasi Sinkronisasi Real-Time</span>
                   </div>
-                  {unreadCount > 0 && (
-                    <span className="text-[10px] bg-red-100 text-red-700 font-bold px-2 py-0.5 rounded-full">
-                      {unreadCount} Baru
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {unreadCount > 0 && (
+                      <>
+                        <span className="text-[10px] bg-red-100 text-red-700 font-bold px-2 py-0.5 rounded-full">
+                          {unreadCount} Baru
+                        </span>
+                        {onMarkAllNotificationsRead && (
+                          <button
+                            type="button"
+                            onClick={() => onMarkAllNotificationsRead(unreadNotifs.map((n) => n.id))}
+                            className="text-[10px] text-blue-600 hover:text-blue-800 font-semibold underline cursor-pointer"
+                          >
+                            Tandai dibaca
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">

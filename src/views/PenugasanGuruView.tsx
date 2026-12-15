@@ -22,7 +22,8 @@ import {
   Calendar,
   AlertCircle,
   Layers,
-  GraduationCap
+  GraduationCap,
+  RefreshCw
 } from 'lucide-react';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortStudentsAlphabetically } from '../utils/studentSort';
@@ -43,6 +44,7 @@ interface PenugasanGuruViewProps {
   currentUser: User;
   onSaveAssignments: (updated: TeachingAssignment[]) => void;
   onDeleteAssignment: (assignmentId: string) => void;
+  onRefreshFromCloud?: () => Promise<void> | void;
 }
 
 export const PenugasanGuruView: React.FC<PenugasanGuruViewProps> = ({
@@ -55,9 +57,21 @@ export const PenugasanGuruView: React.FC<PenugasanGuruViewProps> = ({
   semester,
   currentUser,
   onSaveAssignments,
-  onDeleteAssignment
+  onDeleteAssignment,
+  onRefreshFromCloud
 }) => {
   const isAdmin = currentUser.role === 'admin' || currentUser.role === 'kepsek';
+  const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
+
+  const handleRefreshCloud = async () => {
+    if (!onRefreshFromCloud || isRefreshingCloud) return;
+    setIsRefreshingCloud(true);
+    try {
+      await onRefreshFromCloud();
+    } finally {
+      setIsRefreshingCloud(false);
+    }
+  };
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -252,15 +266,29 @@ export const PenugasanGuruView: React.FC<PenugasanGuruViewProps> = ({
           </p>
         </div>
 
-        {isAdmin && (
-          <button
-            onClick={handleOpenAdd}
-            className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-2 shadow-xs transition"
-          >
-            <Plus className="w-4 h-4" />
-            Tambah Penugasan Mengajar
-          </button>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          {onRefreshFromCloud && (
+            <button
+              type="button"
+              onClick={handleRefreshCloud}
+              disabled={isRefreshingCloud}
+              className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center gap-2 border border-slate-200 transition disabled:opacity-50 cursor-pointer"
+              title="Muat ulang data penugasan guru dari Cloud"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+              {isRefreshingCloud ? 'Memuat...' : 'Muat Ulang Cloud'}
+            </button>
+          )}
+          {isAdmin && (
+            <button
+              onClick={handleOpenAdd}
+              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-2 shadow-xs transition"
+            >
+              <Plus className="w-4 h-4" />
+              Tambah Penugasan Mengajar
+            </button>
+          )}
+        </div>
       </div>
 
       {/* KPI Stats */}
@@ -398,7 +426,24 @@ export const PenugasanGuruView: React.FC<PenugasanGuruViewProps> = ({
               {filteredAssignments.length === 0 ? (
                 <tr>
                   <td colSpan={isAdmin ? 7 : 6} className="py-10 text-center text-slate-400">
-                    Tidak ada data penugasan mengajar yang sesuai filter.
+                    <div className="space-y-3">
+                      <p>
+                        {teachingAssignments.length === 0
+                          ? 'Belum ada data penugasan guru mengajar yang dimuat di perangkat ini.'
+                          : 'Tidak ada data penugasan mengajar yang sesuai filter.'}
+                      </p>
+                      {teachingAssignments.length === 0 && onRefreshFromCloud && (
+                        <button
+                          type="button"
+                          onClick={handleRefreshCloud}
+                          disabled={isRefreshingCloud}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs transition disabled:opacity-50 cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+                          {isRefreshingCloud ? 'Memulihkan dari Cloud...' : 'Pulihkan Penugasan dari Cloud'}
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ) : (

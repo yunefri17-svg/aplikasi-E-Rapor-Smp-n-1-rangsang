@@ -37,6 +37,10 @@ import { sortStudentsAlphabetically } from '../utils/studentSort';
 import { sortSubjects } from '../utils/subjectSort';
 import { formatDisplayDate } from '../utils/dateFormat';
 import {
+  resolveStudentAcceptedClass,
+  resolveStudentAcceptedDate
+} from '../utils/studentAdmissionHelper';
+import {
   ensureElectiveCodingSubject,
   getElectiveHistoryRows,
   hasEnteredNumericScore,
@@ -453,11 +457,15 @@ export const BukuIndukView: React.FC<BukuIndukViewProps> = ({
                     </div>
                     <div className="flex justify-between py-1 border-b border-slate-100">
                       <span className="text-slate-500">2. Diterima di Kelas:</span>
-                      <span className="font-bold text-blue-700">{activeStudent.acceptedClass || 'VII (Tujuh)'}</span>
+                      <span className="font-bold text-blue-700">
+                        {resolveStudentAcceptedClass(activeStudent, classrooms.find((c) => c.id === activeStudent.classId))}
+                      </span>
                     </div>
                     <div className="flex justify-between py-1 border-b border-slate-100">
                       <span className="text-slate-500">3. Tanggal Masuk:</span>
-                      <span className="font-semibold">{activeStudent.acceptedDate || '15 Juli 2024'}</span>
+                      <span className="font-semibold">
+                        {resolveStudentAcceptedDate(activeStudent, classrooms.find((c) => c.id === activeStudent.classId), school)}
+                      </span>
                     </div>
                     <div className="flex justify-between py-1 border-b border-slate-100">
                       <span className="text-slate-500">4. Status Saat Ini:</span>

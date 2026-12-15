@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   SchoolProfile,
   Classroom,
@@ -30,7 +30,8 @@ import {
   CheckCircle2,
   Users,
   Eye,
-  Loader2
+  Loader2,
+  Calendar
 } from 'lucide-react';
 import {
   generateCompleteReportPDF,
@@ -44,6 +45,10 @@ import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortSubjects } from '../utils/subjectSort';
 import { formatDisplayDate } from '../utils/dateFormat';
+import {
+  resolveStudentAcceptedClass,
+  resolveStudentAcceptedDate
+} from '../utils/studentAdmissionHelper';
 import { resolveRaporCompetenceDisplay } from '../utils/tpAnalysisAndDescription';
 import { resolveStudentExtracurricularRows } from '../utils/extracurricularReportHelper';
 import {
@@ -75,6 +80,7 @@ interface CetakRaporViewProps {
   kokurikulerActivities?: KokurikulerActivity[];
   kokurikulerDescriptions?: KokurikulerDescription[];
   kokurikulerScores?: KokurikulerScore[];
+  onSetGrade7AcceptedDate?: (newDate: string) => void;
 }
 
 type PreviewPage = 'all' | 'cover' | 'school' | 'biodata' | 'grades';
@@ -98,13 +104,39 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
   kokurikulerGroups = [],
   kokurikulerActivities = [],
   kokurikulerDescriptions = [],
-  kokurikulerScores = []
+  kokurikulerScores = [],
+  onSetGrade7AcceptedDate
 }) => {
   const [activePreviewPage, setActivePreviewPage] = useState<PreviewPage>('cover');
+  const [grade7AcceptedDateInput, setGrade7AcceptedDateInput] = useState<string>(
+    school.acceptedDateGrade7 || '16 Juni 2026'
+  );
+  const [isApplyingDate, setIsApplyingDate] = useState(false);
+  const [applyDateSuccess, setApplyDateSuccess] = useState(false);
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
   const [batchMode, setBatchMode] = useState<'complete' | 'gradesOnly'>('complete');
   const [isGeneratingBatch, setIsGeneratingBatch] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; name: string } | null>(null);
+
+  useEffect(() => {
+    if (school.acceptedDateGrade7) {
+      setGrade7AcceptedDateInput(school.acceptedDateGrade7);
+    }
+  }, [school.acceptedDateGrade7]);
+
+  const handleApplyGrade7AcceptedDate = () => {
+    const clean = grade7AcceptedDateInput.trim() || '16 Juni 2026';
+    setIsApplyingDate(true);
+    try {
+      if (onSetGrade7AcceptedDate) {
+        onSetGrade7AcceptedDate(clean);
+      }
+      setApplyDateSuccess(true);
+      setTimeout(() => setApplyDateSuccess(false), 3000);
+    } finally {
+      setIsApplyingDate(false);
+    }
+  };
 
   const isWaliKelas = currentUser.role === 'walikelas';
   const authorizedClass = classrooms.find((c) => c.id === currentUser.classId);
@@ -694,7 +726,53 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
         {/* HALAMAN 3: IDENTITAS PESERTA DIDIK */}
         {/* ========================================================= */}
         {(activePreviewPage === 'biodata' || activePreviewPage === 'all') && (
-          <div className="w-full max-w-4xl bg-white text-slate-900 border border-slate-300 shadow-lg rounded-2xl p-10 sm:p-14 min-h-[1050px] flex flex-col justify-between text-xs relative print:border-none print:shadow-none print:p-0 print:min-h-0 print:page-break-after-always">
+          <div className="w-full max-w-4xl space-y-3">
+            {/* Quick configuration banner for Tanggal Diterima Kelas VII */}
+            <div className="print:hidden bg-amber-50/95 border border-amber-200 rounded-xl p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-sm">
+              <div className="flex items-start sm:items-center gap-3">
+                <div className="p-2 bg-amber-100 text-amber-800 rounded-lg shrink-0 mt-0.5 sm:mt-0">
+                  <Calendar className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="font-bold text-amber-950 flex flex-wrap items-center gap-1.5">
+                    <span>Tanggal Diterima Siswa Kelas VII:</span>
+                    <span className="font-semibold text-amber-900 bg-amber-100 px-2 py-0.5 rounded text-[11px]">
+                      {school.acceptedDateGrade7 || '16 Juni 2026'}
+                    </span>
+                  </div>
+                  <p className="text-amber-800/80 text-[11px] mt-0.5">
+                    Ubah dan klik &quot;Terapkan&quot; untuk memperbarui tanggal diterima ke seluruh siswa Kelas VII secara otomatis pada lembar identitas rapor.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  type="text"
+                  value={grade7AcceptedDateInput}
+                  onChange={(e) => setGrade7AcceptedDateInput(e.target.value)}
+                  placeholder="16 Juni 2026"
+                  className="px-2.5 py-1.5 text-xs bg-white border border-amber-300 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500 w-36 shadow-sm font-medium"
+                />
+                <button
+                  type="button"
+                  onClick={handleApplyGrade7AcceptedDate}
+                  disabled={isApplyingDate}
+                  className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white font-semibold rounded-lg shadow-sm hover:shadow transition-all flex items-center gap-1.5 text-xs disabled:opacity-50 cursor-pointer"
+                  title="Terapkan tanggal ini ke semua siswa Kelas VII"
+                >
+                  {isApplyingDate ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : applyDateSuccess ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  )}
+                  {applyDateSuccess ? 'Tersimpan!' : 'Terapkan'}
+                </button>
+              </div>
+            </div>
+
+            <div className="w-full bg-white text-slate-900 border border-slate-300 shadow-lg rounded-2xl p-10 sm:p-14 min-h-[1050px] flex flex-col justify-between text-xs relative print:border-none print:shadow-none print:p-0 print:min-h-0 print:page-break-after-always">
             <div>
               {/* Judul Lembar Identitas */}
               <div className="text-center mb-6 pt-2">
@@ -783,13 +861,13 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
                       <td className="py-1"></td>
                       <td className="py-1 pl-4 text-slate-600 align-top">Di kelas</td>
                       <td className="py-1 font-bold text-slate-800 text-center align-top">:</td>
-                      <td className="py-1 text-slate-900 align-top pl-1">{currentStudent?.acceptedClass || classroom?.gradeLevel || 'VII'}</td>
+                      <td className="py-1 text-slate-900 align-top pl-1">{resolveStudentAcceptedClass(currentStudent, classroom)}</td>
                     </tr>
                     <tr className="py-1">
                       <td className="py-1"></td>
                       <td className="py-1 pl-4 text-slate-600 align-top">Pada tanggal</td>
                       <td className="py-1 font-bold text-slate-800 text-center align-top">:</td>
-                      <td className="py-1 text-slate-900 align-top pl-1">{currentStudent?.acceptedDate || '15 Juli 2024'}</td>
+                      <td className="py-1 text-slate-900 align-top pl-1">{resolveStudentAcceptedDate(currentStudent, classroom, school)}</td>
                     </tr>
                     <tr className="py-1">
                       <td className="py-1 font-semibold text-slate-600 align-top">12.</td>
@@ -905,6 +983,7 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
                 </p>
               </div>
             </div>
+          </div>
           </div>
         )}
 

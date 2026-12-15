@@ -21,6 +21,10 @@ import {
 import { getTutWuriHandayaniDataUrl } from '../components/common/TutWuriHandayaniLogo';
 import { sortSubjects } from '../utils/subjectSort';
 import { formatDisplayDate } from '../utils/dateFormat';
+import {
+  resolveStudentAcceptedClass,
+  resolveStudentAcceptedDate
+} from '../utils/studentAdmissionHelper';
 import { getSubdimensionMap } from '../utils/kokurikulerHelper';
 import {
   buildPdfExtracurricularTableBody,
@@ -234,8 +238,8 @@ export const buildStudentBiodataPage = (
 
   // Numbered fields 1 to 16
   const parentAddress = student.parentAddress || student.address;
-  const acceptedClass = student.acceptedClass || classroom.gradeLevel || 'VII';
-  const acceptedDate = student.acceptedDate || '15 Juli 2024';
+  const acceptedClass = resolveStudentAcceptedClass(student, classroom);
+  const acceptedDate = resolveStudentAcceptedDate(student, classroom, school);
   const familyStatus = student.familyStatus || 'Anak Kandung';
   const childOrder = student.childOrder ? String(student.childOrder) : '-';
   const homePhone = student.homePhone || student.parentPhone || '-';

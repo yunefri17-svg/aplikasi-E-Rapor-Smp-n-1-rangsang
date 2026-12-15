@@ -45,6 +45,7 @@ export const initialSchoolProfile: SchoolProfile = {
   activeSemester: 'Ganjil',
   reportDate: '19 Desember 2026',
   reportPlace: 'Tanjung Samak',
+  acceptedDateGrade7: '16 Juni 2026',
   autoAcademicYear: true
 };
 

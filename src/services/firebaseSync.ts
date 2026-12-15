@@ -12,6 +12,7 @@ import {
   onSnapshot,
   query,
   where,
+  orderBy,
   limit,
   disableNetwork,
   enableNetwork
@@ -274,23 +275,24 @@ export function updateTombstonesFromCloud(cloudTombstones: Record<string, string
       return;
     }
   } catch {}
-  const current = getDeletedEntityIds();
-  let changed = false;
+  const next: Record<string, string[]> = {};
   Object.keys(cloudTombstones).forEach((coll) => {
     const incomingIds = Array.isArray(cloudTombstones[coll]) ? cloudTombstones[coll] : [];
-    if (!current[coll]) current[coll] = [];
-    incomingIds.forEach((id) => {
-      const clean = String(id);
-      if (!current[coll].includes(clean)) {
-        current[coll].push(clean);
-        changed = true;
-      }
-    });
+    const cleanIds = Array.from(new Set(incomingIds.map((id) => String(id)).filter(Boolean)));
+    if (cleanIds.length > 0) {
+      next[coll] = cleanIds;
+    }
   });
-  inMemoryTombstones = current;
-  if (changed) {
+  const prevSerialized = JSON.stringify(getDeletedEntityIds());
+  const nextSerialized = JSON.stringify(next);
+  inMemoryTombstones = next;
+  if (prevSerialized !== nextSerialized) {
     try {
-      localStorage.setItem(DELETED_ENTITIES_KEY, JSON.stringify(current));
+      if (Object.keys(next).length === 0) {
+        localStorage.removeItem(DELETED_ENTITIES_KEY);
+      } else {
+        localStorage.setItem(DELETED_ENTITIES_KEY, nextSerialized);
+      }
     } catch {}
   }
 }
@@ -2239,7 +2241,7 @@ export function listenToFirestoreRealtime(
   // reads across open teacher tabs, saving ~70% of daily Read units while keeping policy locks live.
   const unsubscribers = [
     onSnapshot(
-      query(collection(db, 'notifications'), limit(50)),
+      query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(100)),
       (snapshot) => {
         const items: AppNotification[] = [];
         snapshot.forEach((docSnap) => {
@@ -2462,6 +2464,32 @@ export async function saveScoresToFirestoreDirect(
       message: `Gagal menyimpan data ke server Firestore: ${errMsg}`,
       error: errMsg
     };
+  }
+}
+
+/**
+ * Mark multiple notifications as read in Firestore in batched writes.
+ */
+export async function markNotificationsReadInFirestore(notifIds: string[]): Promise<boolean> {
+  if (!notifIds || notifIds.length === 0) return true;
+  if (isWriteQuotaExhausted) return false;
+  try {
+    await ensureFirebaseAuth();
+    const BATCH_SIZE = 350;
+    for (let i = 0; i < notifIds.length; i += BATCH_SIZE) {
+      const chunk = notifIds.slice(i, i + BATCH_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((id) => {
+        batch.set(doc(db, 'notifications', sanitizeDocId(id)), { isRead: true }, { merge: true });
+      });
+      await withTimeout(batch.commit(), 15000);
+    }
+    return true;
+  } catch (err: any) {
+    if (isQuotaExceededError(err)) {
+      await markQuotaExceeded(err?.message);
+    }
+    return false;
   }
 }
 

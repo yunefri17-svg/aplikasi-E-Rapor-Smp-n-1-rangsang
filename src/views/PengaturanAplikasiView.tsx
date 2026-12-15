@@ -81,6 +81,9 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
   const [semester, setSemester] = useState(school.activeSemester);
   const [reportDate, setReportDate] = useState(school.reportDate);
   const [reportPlace, setReportPlace] = useState(school.reportPlace);
+  const [acceptedDateGrade7, setAcceptedDateGrade7] = useState(
+    school.acceptedDateGrade7 || '16 Juni 2026'
+  );
   const [autoAcademicYear, setAutoAcademicYear] = useState<boolean>(school.autoAcademicYear ?? true);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -244,6 +247,7 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
       activeSemester: semester,
       reportDate,
       reportPlace,
+      acceptedDateGrade7: acceptedDateGrade7.trim() || '16 Juni 2026',
       autoAcademicYear
     });
     setSaveSuccess(true);
@@ -671,6 +675,22 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
                 placeholder="Contoh: 19 Desember 2026"
                 required
               />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Tanggal Diterima Siswa Kelas VII (Identitas Rapor)
+              </label>
+              <input
+                type="text"
+                value={acceptedDateGrade7}
+                onChange={(e) => setAcceptedDateGrade7(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 font-medium"
+                placeholder="Contoh: 16 Juni 2026"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Otomatis diterapkan ke seluruh peserta didik Kelas VII pada lembar identitas rapor.
+              </p>
             </div>
 
             {/* Data Safety Box */}

@@ -665,7 +665,7 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
                       <input
                         type="text"
                         value={editingStudent.acceptedDate || ''}
-                        placeholder="15 Juli 2024"
+                        placeholder="16 Juni 2026"
                         onChange={(e) => setEditingStudent({ ...editingStudent, acceptedDate: e.target.value })}
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
                       />
