@@ -68,7 +68,8 @@ import {
   isQuotaExceededError as checkQuotaExceededError,
   QuotaOperationKind,
   detectQuotaOperationKind,
-  getMasterSyncDecision
+  getMasterSyncDecision,
+  getOperationalSyncDecision
 } from '../utils/cloudSyncHelpers';
 
 export type CloudSyncStatus = 'connected' | 'syncing' | 'synced' | 'offline' | 'error' | 'quota_exceeded';
@@ -460,9 +461,12 @@ export function removeDeletedEntityId(collectionName: string, id: string): void 
   } catch {}
 }
 
-// Master cache & version tracking to avoid re-reading ~550 static docs on every teacher boot
+// Master & operational cache/version tracking to avoid re-reading hundreds/thousands of unchanged docs on boot
 const MASTER_SYNCED_AT_KEY = 'erapor_master_synced_at_ms_v1';
 const MASTER_VERSION_KEY = 'erapor_master_version_seen_v1';
+const SCHOOL_VERSION_KEY = 'erapor_school_version_seen_v1';
+const OPERATIONAL_SYNCED_AT_KEY = 'erapor_operational_synced_at_ms_v1';
+const OPERATIONAL_VERSION_KEY = 'erapor_operational_version_seen_v1';
 const PENDING_MASTER_COLLECTIONS_KEY = 'erapor_pending_master_collections_v1';
 
 export function getPendingMasterCollections(): string[] {
@@ -606,18 +610,36 @@ export async function syncPendingTombstonesAndDeletesDirect(): Promise<number> {
   return syncedOps;
 }
 
-export function bumpCloudAppStateMeta(options?: { masterUpdated?: boolean; updatedBy?: string }): void {
-  const nowIso = new Date().toISOString();
-  if (options?.masterUpdated) {
-    try {
+let lastAppStateBumpMs = 0;
+
+export function bumpCloudAppStateMeta(options?: {
+  masterUpdated?: boolean;
+  schoolUpdated?: boolean;
+  updatedBy?: string;
+}): void {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  try {
+    localStorage.setItem(OPERATIONAL_VERSION_KEY, nowIso);
+    localStorage.setItem(OPERATIONAL_SYNCED_AT_KEY, String(nowMs));
+    if (options?.masterUpdated) {
       localStorage.setItem(MASTER_VERSION_KEY, nowIso);
-      localStorage.setItem(MASTER_SYNCED_AT_KEY, String(Date.now()));
-    } catch {}
-  }
+      localStorage.setItem(MASTER_SYNCED_AT_KEY, String(nowMs));
+    }
+    if (options?.masterUpdated || options?.schoolUpdated) {
+      localStorage.setItem(SCHOOL_VERSION_KEY, nowIso);
+    }
+  } catch {}
   if (isWriteQuotaExhausted) return;
+  const isPriorityBump = Boolean(options?.masterUpdated || options?.schoolUpdated);
+  if (!isPriorityBump && nowMs - lastAppStateBumpMs < 2500) {
+    return;
+  }
+  lastAppStateBumpMs = nowMs;
   const payload: Record<string, any> = {
     lastUpdated: nowIso,
     ...(options?.masterUpdated ? { masterUpdatedAt: nowIso } : {}),
+    ...(options?.masterUpdated || options?.schoolUpdated ? { schoolUpdatedAt: nowIso } : {}),
     ...(options?.updatedBy ? { lastSyncUser: options.updatedBy } : {})
   };
   setDoc(doc(db, 'application_settings', 'app_state'), payload, { merge: true }).catch(() => {});
@@ -1142,6 +1164,7 @@ export async function syncAllToFirestore(
         {
           lastUpdated: nowIso,
           masterUpdatedAt: nowIso,
+          schoolUpdatedAt: nowIso,
           lastSyncDisplay: nowTimeStr,
           lastSyncUser: user?.name || 'Administrator',
           activeAcademicYear: dbData.schoolProfile.activeAcademicYear,
@@ -1156,6 +1179,9 @@ export async function syncAllToFirestore(
     try {
       localStorage.setItem(MASTER_VERSION_KEY, nowIso);
       localStorage.setItem(MASTER_SYNCED_AT_KEY, String(Date.now()));
+      localStorage.setItem(SCHOOL_VERSION_KEY, nowIso);
+      localStorage.setItem(OPERATIONAL_VERSION_KEY, nowIso);
+      localStorage.setItem(OPERATIONAL_SYNCED_AT_KEY, String(Date.now()));
       localStorage.removeItem(PENDING_MASTER_COLLECTIONS_KEY);
     } catch {}
     if (Array.isArray(dbData.descriptionBank) && dbData.descriptionBank.length > 0) {
@@ -1523,6 +1549,7 @@ export interface FetchFromFirestoreResult {
   status: 'success' | 'empty' | 'quota_exceeded' | 'offline' | 'error';
   data: Partial<AppDatabase> | null;
   fromCache?: boolean;
+  skippedUpToDate?: boolean;
   message?: string;
 }
 
@@ -1723,6 +1750,7 @@ export async function fetchFromFirestoreDetailed(
   options?: {
     appState?: Record<string, any>;
     hasLocalMasterData?: boolean;
+    hasLocalOperationalData?: boolean;
   }
 ): Promise<FetchFromFirestoreResult> {
   if (forceRead) {
@@ -1752,12 +1780,22 @@ export async function fetchFromFirestoreDetailed(
 
   let seenMasterVersion: string | null = null;
   let lastMasterSyncedAtMs: number | null = null;
+  let seenSchoolVersion: string | null = null;
+  let seenOperationalVersion: string | null = null;
+  let lastOperationalSyncedAtMs: number | null = null;
   try {
     seenMasterVersion = localStorage.getItem(MASTER_VERSION_KEY);
+    seenSchoolVersion = localStorage.getItem(SCHOOL_VERSION_KEY);
+    seenOperationalVersion = localStorage.getItem(OPERATIONAL_VERSION_KEY);
     const rawSyncTs = localStorage.getItem(MASTER_SYNCED_AT_KEY);
     if (rawSyncTs) {
       const parsed = Number(rawSyncTs);
       if (Number.isFinite(parsed)) lastMasterSyncedAtMs = parsed;
+    }
+    const rawOpSyncTs = localStorage.getItem(OPERATIONAL_SYNCED_AT_KEY);
+    if (rawOpSyncTs) {
+      const parsedOp = Number(rawOpSyncTs);
+      if (Number.isFinite(parsedOp)) lastOperationalSyncedAtMs = parsedOp;
     }
   } catch {}
 
@@ -1769,6 +1807,41 @@ export async function fetchFromFirestoreDetailed(
     lastMasterSyncedAtMs
   });
   const skipMasterFetch = masterDecision.skipMasterFetch;
+
+  const remoteSchoolUpdatedAt = options?.appState?.schoolUpdatedAt
+    ? String(options.appState.schoolUpdatedAt).trim()
+    : '';
+  const skipSchoolFetch =
+    skipMasterFetch &&
+    (!remoteSchoolUpdatedAt || (Boolean(seenSchoolVersion) && seenSchoolVersion === remoteSchoolUpdatedAt));
+
+  const operationalDecision = getOperationalSyncDecision({
+    forceRead,
+    hasLocalOperationalData: Boolean(options?.hasLocalOperationalData),
+    remoteLastUpdated: options?.appState?.lastUpdated,
+    seenLastUpdated: seenOperationalVersion,
+    lastOperationalSyncedAtMs
+  });
+  const skipOperationalFetch = operationalDecision.skipOperationalFetch;
+
+  if (skipMasterFetch && skipSchoolFetch && skipOperationalFetch) {
+    const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    updateSyncState({
+      status: isWriteQuotaExhausted ? 'quota_exceeded' : 'synced',
+      quotaExceeded: isWriteQuotaExhausted,
+      isOnline: true,
+      lastSyncTime: nowStr,
+      message: isWriteQuotaExhausted
+        ? `Data lokal sudah selaras (${nowStr}). Penyimpanan baru sementara lokal hingga kuota tulis reset (~15.00 WIB).`
+        : `Data aplikasi sudah selaras dengan Cloud Firestore (${nowStr})`
+    });
+    return {
+      status: 'success',
+      data: {},
+      skippedUpToDate: true,
+      message: 'Data lokal sudah selaras dengan Cloud Firestore.'
+    };
+  }
 
   const skippedRes = (): Promise<SafeQueryRes<null>> => Promise.resolve({ ok: true, value: null });
 
@@ -1813,36 +1886,38 @@ export async function fetchFromFirestoreDetailed(
       kokurikulerProjectsRes
     ] = await withTimeout(
       Promise.all([
-        skipMasterFetch ? skippedRes() : safeQuery(getDoc(doc(db, 'schools', 'smpn1rangsang'))),
-        safeQuery(getDoc(doc(db, 'application_settings', 'tombstones'))),
+        skipSchoolFetch ? skippedRes() : safeQuery(getDoc(doc(db, 'schools', 'smpn1rangsang'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDoc(doc(db, 'application_settings', 'tombstones'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'students'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'teachers'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'classrooms'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'subjects'))),
-        safeQuery(getDocs(collection(db, 'assessment_scores'))),
-        safeQuery(getDocs(collection(db, 'attendance'))),
-        safeQuery(getDocs(collection(db, 'homeroom_notes'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'assessment_scores'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'attendance'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'homeroom_notes'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'extracurriculars'))),
-        safeQuery(getDocs(collection(db, 'student_extracurriculars'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'student_extracurriculars'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'curricula'))),
-        safeQuery(getDocs(collection(db, 'assessments'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'assessments'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'users'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'teaching_assignments'))),
-        safeQuery(getDocs(collection(db, 'formative_assessments'))),
-        safeQuery(getDocs(collection(db, 'summative_assessments'))),
-        safeQuery(getDocs(collection(db, 'kktp_configs'))),
-        safeQuery(getDocs(collection(db, 'final_score_configs'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'formative_assessments'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'summative_assessments'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kktp_configs'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'final_score_configs'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_dimensions'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_themes'))),
-        safeQuery(getDocs(collection(db, 'kokurikuler_groups'))),
-        safeQuery(getDocs(collection(db, 'kokurikuler_activities'))),
-        safeQuery(getDocs(collection(db, 'kokurikuler_scores'))),
-        safeQuery(getDocs(collection(db, 'kokurikuler_descriptions'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_groups'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_activities'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_scores'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_descriptions'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDoc(doc(db, 'application_settings', 'description_bank'))),
-        safeQuery(getDoc(doc(db, 'application_settings', 'assessment_policy'))),
-        safeQuery(getDocs(collection(db, 'summative_chapters'))),
-        safeQuery(getDocs(collection(db, 'summative_plans'))),
-        safeQuery(getDocs(query(collection(db, 'application_settings'), where('docType', '==', 'penilaian_harian')))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDoc(doc(db, 'application_settings', 'assessment_policy'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'summative_chapters'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'summative_plans'))),
+        skipOperationalFetch
+          ? skippedRes()
+          : safeQuery(getDocs(query(collection(db, 'application_settings'), where('docType', '==', 'penilaian_harian')))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'academic_years'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'student_mutations'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'student_achievements'))),
@@ -1947,6 +2022,7 @@ export async function fetchFromFirestoreDetailed(
 
     const hasAnyCloudData =
       skipMasterFetch ||
+      skipOperationalFetch ||
       (schoolRes.ok && Boolean(schoolRes.value?.exists())) ||
       (studentsRes.ok && Boolean(studentsRes.value && !studentsRes.value.empty)) ||
       (teachersRes.ok && Boolean(teachersRes.value && !teachersRes.value.empty)) ||
@@ -1961,9 +2037,7 @@ export async function fetchFromFirestoreDetailed(
     if (!hasAnyCloudData) {
       const coreReadsSucceeded =
         (skipMasterFetch || (schoolRes.ok && studentsRes.ok && teachersRes.ok)) &&
-        scoresRes.ok &&
-        formativeRes.ok &&
-        summativeRes.ok;
+        (skipOperationalFetch || (scoresRes.ok && formativeRes.ok && summativeRes.ok));
       if (!coreReadsSucceeded) {
         const cached = await fetchFromFirestoreCacheOnly();
         if (cached) {
@@ -2003,11 +2077,21 @@ export async function fetchFromFirestoreDetailed(
       await markQuotaExceeded((firstQuotaErr as any).err?.message, 'read');
     } else {
       try {
+        const nowMsStr = String(Date.now());
         if (!skipMasterFetch) {
-          localStorage.setItem(MASTER_SYNCED_AT_KEY, String(Date.now()));
+          localStorage.setItem(MASTER_SYNCED_AT_KEY, nowMsStr);
+        }
+        if (!skipOperationalFetch) {
+          localStorage.setItem(OPERATIONAL_SYNCED_AT_KEY, nowMsStr);
         }
         if (options?.appState?.masterUpdatedAt) {
           localStorage.setItem(MASTER_VERSION_KEY, String(options.appState.masterUpdatedAt));
+        }
+        if (options?.appState?.schoolUpdatedAt) {
+          localStorage.setItem(SCHOOL_VERSION_KEY, String(options.appState.schoolUpdatedAt));
+        }
+        if (options?.appState?.lastUpdated) {
+          localStorage.setItem(OPERATIONAL_VERSION_KEY, String(options.appState.lastUpdated));
         }
       } catch {}
     }
@@ -2241,7 +2325,7 @@ export function listenToFirestoreRealtime(
   // reads across open teacher tabs, saving ~70% of daily Read units while keeping policy locks live.
   const unsubscribers = [
     onSnapshot(
-      query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(100)),
+      query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(30)),
       (snapshot) => {
         const items: AppNotification[] = [];
         snapshot.forEach((docSnap) => {
@@ -2424,6 +2508,8 @@ export async function saveScoresToFirestoreDirect(
       }
     }
 
+    bumpCloudAppStateMeta();
+
     const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
       status: 'synced',
@@ -2521,6 +2607,10 @@ export async function surgicalSync(
       await setDoc(docRef, cleanData, { merge: true });
     }
     
+    if (collectionName !== 'application_settings' || docId !== 'app_state') {
+      bumpCloudAppStateMeta();
+    }
+
     updateSyncState({
       status: 'synced',
       lastSyncTime: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
@@ -2589,6 +2679,8 @@ export async function saveBatchToFirestoreDirect<T extends { id: string }>(
       totalSaved += chunk.length;
     }
 
+    bumpCloudAppStateMeta();
+
     const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
       status: 'synced',
@@ -2644,6 +2736,7 @@ export async function deleteDocFromFirestore(collectionName: string, docId: stri
     await withTimeout(ensureFirebaseAuth(), 8000).catch(() => {});
     await withTimeout(deleteDoc(doc(db, collectionName, sanitizeDocId(docId))), 10000);
     clearPendingDocDeletes(collectionName, [docId]);
+    bumpCloudAppStateMeta();
     return true;
   } catch (err: any) {
     if (isQuotaExceededError(err)) {
@@ -2678,6 +2771,7 @@ export async function deleteBatchFromFirestoreDirect(
       await withTimeout(batch.commit(), 20000);
     }
     clearPendingDocDeletes(collectionName, uniqueIds);
+    bumpCloudAppStateMeta();
     return true;
   } catch (err: any) {
     if (isQuotaExceededError(err)) {
@@ -2727,6 +2821,7 @@ export async function saveKokurikulerScoresDirect(
       totalSaved += chunk.length;
     }
 
+    bumpCloudAppStateMeta();
     const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
       status: 'synced',
@@ -2791,6 +2886,7 @@ export async function saveKokurikulerDescriptionsDirect(
       totalSaved += chunk.length;
     }
 
+    bumpCloudAppStateMeta();
     const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
       status: 'synced',
@@ -2863,6 +2959,7 @@ export async function saveDailyAssessmentRecordDirect(
       docType: 'penilaian_harian'
     };
     await withTimeout(setDoc(doc(db, 'application_settings', docId), cleanForFirestore(payload)), 15000);
+    bumpCloudAppStateMeta();
     const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
       status: 'synced',

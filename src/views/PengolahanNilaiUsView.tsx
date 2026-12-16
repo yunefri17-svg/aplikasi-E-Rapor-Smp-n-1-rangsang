@@ -558,8 +558,10 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
   };
 
   const handleSaveUsScores = () => {
-    const payload = classStudents.map((std) => {
-      const merged: Record<string, number> = { ...(std.usScores || {}) };
+    const payload: Array<{ studentId: string; usScores: Record<string, number> }> = [];
+    classStudents.forEach((std) => {
+      const existing = std.usScores || {};
+      const merged: Record<string, number> = { ...existing };
       const draftForStd = usDraft[std.id] || {};
       canonicalSubjectList.forEach((cSub) => {
         const val = draftForStd[cSub.subjectId];
@@ -570,16 +572,30 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
           delete merged[cSub.defSubjectId];
         }
       });
-      return {
-        studentId: std.id,
-        usScores: merged
-      };
+
+      const existingKeys = Object.keys(existing).filter((k) => typeof existing[k] === 'number').sort();
+      const mergedKeys = Object.keys(merged).filter((k) => typeof merged[k] === 'number').sort();
+      const hasChanged =
+        existingKeys.length !== mergedKeys.length ||
+        mergedKeys.some((k, idx) => existingKeys[idx] !== k || Math.abs((existing[k] ?? -1) - merged[k]) >= 0.001);
+
+      if (hasChanged) {
+        payload.push({
+          studentId: std.id,
+          usScores: merged
+        });
+      }
     });
+
+    if (payload.length === 0) {
+      showToast('error', 'Belum ada perubahan Nilai Ujian Sekolah (US) yang perlu disimpan.');
+      return;
+    }
 
     onSaveStudentUsScores(payload);
     showToast(
       'success',
-      `Berhasil menyimpan Nilai Ujian Sekolah (US) untuk ${payload.length} siswa ke Buku Induk & Transkrip Nilai!`
+      `Berhasil menyimpan perubahan Nilai Ujian Sekolah (US) untuk ${payload.length} siswa ke Buku Induk & Transkrip Nilai!`
     );
   };
 

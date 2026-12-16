@@ -425,3 +425,85 @@ export function getMasterSyncDecision(input: MasterSyncDecisionInput): MasterSyn
 
   return { skipMasterFetch: false, reason: 'cache_expired' };
 }
+
+export const DEFAULT_OPERATIONAL_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+export const SHORT_OPERATIONAL_RELOAD_TTL_MS = 2 * 60 * 1000; // 2 minutes fallback when app_state.lastUpdated is absent
+
+export interface OperationalSyncDecisionInput {
+  forceRead: boolean;
+  hasLocalOperationalData: boolean;
+  remoteLastUpdated?: string | null;
+  seenLastUpdated?: string | null;
+  lastOperationalSyncedAtMs?: number | null;
+  nowMs?: number;
+  cacheTtlMs?: number;
+}
+
+export interface OperationalSyncDecisionResult {
+  skipOperationalFetch: boolean;
+  reason:
+    | 'force_read'
+    | 'missing_local_operational'
+    | 'operational_unchanged'
+    | 'operational_changed_remotely'
+    | 'recent_local_operational_cache'
+    | 'cache_expired';
+}
+
+/**
+ * Decides whether operational Firestore collections (scores, formative/summative,
+ * daily assessments, attendance, homeroom notes, kokurikuler, TP/BAB) can safely
+ * reuse local storage + IndexedDB cache on rapid reloads/preview refreshes while
+ * still refreshing whenever another device bumps `app_state.lastUpdated` or TTL expires.
+ */
+export function getOperationalSyncDecision(
+  input: OperationalSyncDecisionInput
+): OperationalSyncDecisionResult {
+  const {
+    forceRead,
+    hasLocalOperationalData,
+    remoteLastUpdated,
+    seenLastUpdated,
+    lastOperationalSyncedAtMs,
+    nowMs = Date.now(),
+    cacheTtlMs = DEFAULT_OPERATIONAL_CACHE_TTL_MS
+  } = input;
+
+  if (forceRead) {
+    return { skipOperationalFetch: false, reason: 'force_read' };
+  }
+  if (!hasLocalOperationalData) {
+    return { skipOperationalFetch: false, reason: 'missing_local_operational' };
+  }
+
+  const hasFreshWindow =
+    typeof lastOperationalSyncedAtMs === 'number' &&
+    Number.isFinite(lastOperationalSyncedAtMs) &&
+    lastOperationalSyncedAtMs > 0 &&
+    nowMs - lastOperationalSyncedAtMs < cacheTtlMs;
+
+  const remoteVer = remoteLastUpdated ? String(remoteLastUpdated).trim() : '';
+  const seenVer = seenLastUpdated ? String(seenLastUpdated).trim() : '';
+
+  if (remoteVer) {
+    if (seenVer && seenVer === remoteVer && hasFreshWindow) {
+      return { skipOperationalFetch: true, reason: 'operational_unchanged' };
+    }
+    if (!seenVer || seenVer !== remoteVer) {
+      return { skipOperationalFetch: false, reason: 'operational_changed_remotely' };
+    }
+    return { skipOperationalFetch: false, reason: 'cache_expired' };
+  }
+
+  if (
+    typeof lastOperationalSyncedAtMs === 'number' &&
+    Number.isFinite(lastOperationalSyncedAtMs) &&
+    lastOperationalSyncedAtMs > 0 &&
+    nowMs - lastOperationalSyncedAtMs < SHORT_OPERATIONAL_RELOAD_TTL_MS
+  ) {
+    return { skipOperationalFetch: true, reason: 'recent_local_operational_cache' };
+  }
+
+  return { skipOperationalFetch: false, reason: 'cache_expired' };
+}
+
