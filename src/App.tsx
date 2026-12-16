@@ -179,6 +179,7 @@ import { PengaturanBobotNilaiView } from './views/PengaturanBobotNilaiView';
 import { ManajemenTahunAjaranView } from './views/ManajemenTahunAjaranView';
 import { BukuIndukView } from './views/BukuIndukView';
 import { TranskripNilaiView } from './views/TranskripNilaiView';
+import { PengolahanNilaiUsView } from './views/PengolahanNilaiUsView';
 import { LoginView } from './views/LoginView';
 import {
   getSavedSessionUserId,
@@ -2788,10 +2789,13 @@ export default function App() {
     updateDbAndSave((prev) => {
       const gradMap = new Map(graduations.map((g) => [g.studentId, g]));
       const updatedStudents = prev.students.map((s) => {
-        if (gradMap.has(s.id)) {
+        const gradEntry = gradMap.get(s.id);
+        if (gradEntry) {
           const next = {
             ...s,
             status: 'Lulus' as const,
+            diplomaNumber: gradEntry.diplomaNumber?.trim() || s.diplomaNumber || '',
+            graduationDate: gradEntry.graduationDate?.trim() || s.graduationDate || '',
             updatedAt: nowIso
           };
           graduated.push(next);
@@ -2815,6 +2819,45 @@ export default function App() {
       currentUser,
       'Penetapan Kelulusan Kelas IX',
       `Menetapkan kelulusan untuk ${graduations.length} siswa menjadi Alumni.`
+    );
+  };
+
+  const handleSaveStudentUsScores = (
+    updates: Array<{ studentId: string; usScores: Record<string, number> }>
+  ) => {
+    const nowIso = new Date().toISOString();
+    const updatedForSync: Student[] = [];
+    markPendingMasterCollection('students');
+    updateDbAndSave((prev) => {
+      const patchMap = new Map(updates.map((u) => [u.studentId, u.usScores]));
+      const updatedStudents = prev.students.map((s) => {
+        if (!patchMap.has(s.id)) return s;
+        const next: Student = {
+          ...s,
+          usScores: patchMap.get(s.id),
+          usUpdatedAt: nowIso,
+          updatedAt: nowIso
+        };
+        updatedForSync.push(next);
+        return next;
+      });
+      return { ...prev, students: updatedStudents };
+    }, true);
+
+    if (updatedForSync.length > 0) {
+      saveBatchToFirestoreDirect('students', updatedForSync)
+        .then((res) => {
+          if (res.success) {
+            clearPendingMasterCollection('students');
+            bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+          }
+        })
+        .catch(() => {});
+    }
+    logActivity(
+      currentUser,
+      'Simpan Nilai Ujian Sekolah (US)',
+      `Menyimpan nilai Ujian Sekolah untuk ${updates.length} peserta didik ke Buku Induk & Transkrip.`
     );
   };
 
@@ -5251,6 +5294,20 @@ export default function App() {
             />
           )}
 
+          {activeMenu === 'pengolahan-nilai-us' && (
+            <PengolahanNilaiUsView
+              school={db.schoolProfile}
+              students={db.students}
+              classrooms={db.classrooms}
+              subjects={db.subjects}
+              scores={db.scores}
+              currentUser={effectiveUser}
+              onSaveScores={handleSaveScores}
+              onSaveStudentUsScores={handleSaveStudentUsScores}
+              onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
+            />
+          )}
+
           {activeMenu === 'transkrip-nilai' && (
             <TranskripNilaiView
               school={db.schoolProfile}
@@ -5261,6 +5318,7 @@ export default function App() {
               homeroomNotes={db.homeroomNotes}
               currentUser={effectiveUser}
               onSaveScores={handleSaveScores}
+              onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
             />
           )}
 

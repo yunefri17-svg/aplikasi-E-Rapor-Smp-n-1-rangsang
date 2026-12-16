@@ -19,6 +19,7 @@ import {
   TeachingAssignment
 } from '../types/erapor';
 import { getTutWuriHandayaniDataUrl } from '../components/common/TutWuriHandayaniLogo';
+import { getMerantiLogoDataUrl } from '../components/common/MerantiLogo';
 import { sortSubjects } from '../utils/subjectSort';
 import { formatDisplayDate } from '../utils/dateFormat';
 import {
@@ -43,6 +44,14 @@ import {
   normalizeAcademicYearValue,
   normalizeSemesterValue
 } from '../utils/electiveSubjectHelper';
+import {
+  StudentTranscriptComputation,
+  computeStudentTranscript,
+  formatIndonesianTitleDate,
+  formatTranscriptBirthPlaceDate,
+  formatTranscriptDecimal,
+  formatTranscriptDocumentNumber
+} from '../utils/transcriptHelper';
 
 export interface ReportCardExportOptions {
   school: SchoolProfile;
@@ -2162,6 +2171,584 @@ export const generatePengolahanNilaiPDF = async (opts: PengolahanNilaiPDFOptions
   const safeYear = opts.academicYear.replace(/\//g, '-');
   doc.save(`Pengolahan_Nilai_${safeSubject}_${safeClass}_${safeYear}_${opts.semester}.pdf`);
 };
+
+export interface OfficialTranscriptPDFOptions {
+  school: SchoolProfile;
+  student: Student;
+  classroom?: Classroom;
+  classrooms: Classroom[];
+  subjects: Subject[];
+  scores: AssessmentScore[];
+  orderIndex?: number;
+  computationOverride?: StudentTranscriptComputation;
+}
+
+const renderOfficialTranscriptPage = (
+  doc: jsPDF,
+  opts: OfficialTranscriptPDFOptions,
+  merantiLogoBase64: string,
+  tutWuriLogoBase64: string
+) => {
+  const { school, student, classrooms, subjects, scores, orderIndex = 1, computationOverride } = opts;
+
+  const computation =
+    computationOverride ||
+    computeStudentTranscript({
+      student,
+      school,
+      subjects,
+      scores,
+      classrooms
+    });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 15;
+
+  // Logos kiri (Meranti) & kanan (Tut Wuri Handayani)
+  if (merantiLogoBase64) {
+    try {
+      doc.addImage(merantiLogoBase64, 'PNG', margin + 1, 9.5, 20, 22);
+    } catch {
+      // ignore invalid image
+    }
+  }
+  if (tutWuriLogoBase64) {
+    try {
+      doc.addImage(tutWuriLogoBase64, 'PNG', pageWidth - margin - 22, 10, 21, 21);
+    } catch {
+      // ignore invalid image
+    }
+  }
+
+  // Kop Surat Resmi (sesuai TN.png)
+  const centerX = pageWidth / 2;
+  doc.setTextColor(0, 0, 0);
+  doc.setFont('times', 'bold');
+  doc.setFontSize(11);
+  doc.text('PEMERINTAH KABUPATEN KEPULAUAN MERANTI', centerX, 13.5, { align: 'center' });
+
+  doc.setFontSize(12);
+  doc.text('DINAS PENDIDIKAN DAN KEBUDAYAAN', centerX, 18.5, { align: 'center' });
+
+  doc.setFontSize(14);
+  doc.text((school.name || 'SMP NEGERI 1 RANGSANG').toUpperCase(), centerX, 24, { align: 'center' });
+
+  doc.setFont('times', 'normal');
+  doc.setFontSize(8.5);
+  const addressText = (school.address || '').toLowerCase().includes('kecamatan')
+    ? school.address
+    : `${school.address || 'Jl. Pelajar Desa Tanjungsamak'} Kecamatan ${school.kecamatan || 'Rangsang'}`;
+  doc.text(addressText, centerX, 28, { align: 'center' });
+  doc.text(
+    `Kabupaten ${school.kabupaten || 'Kepulauan Meranti'} Provinsi ${school.provinsi || 'Riau'}`,
+    centerX,
+    31.5,
+    { align: 'center' }
+  );
+
+  const nssVal = school.nss || '20.1.09.12.03.001';
+  const nisVal = school.nisCode || '20103001';
+  const npsnVal = school.npsn || '10400880';
+  const accVal = school.accreditation || 'A';
+  doc.setFontSize(8);
+  doc.text(
+    `NSS : ${nssVal} – NIS ${nisVal} – NPSN : ${npsnVal} – Akreditasi ${accVal}`,
+    centerX,
+    35,
+    { align: 'center' }
+  );
+
+  const phoneVal = school.phone || '081266012222';
+  const emailVal = school.email || 'smpn1rangsang.ts@gmail.co.id';
+  doc.text(
+    `Nomor Telephone / Hand phone : ${phoneVal} E-Mail : ${emailVal}`,
+    centerX,
+    38.5,
+    { align: 'center' }
+  );
+
+  // Garis Kop Ganda
+  doc.setDrawColor(0, 0, 0);
+  doc.setLineWidth(0.8);
+  doc.line(margin, 41, pageWidth - margin, 41);
+  doc.setLineWidth(0.25);
+  doc.line(margin, 42, pageWidth - margin, 42);
+
+  // Judul & Nomor Surat
+  doc.setFont('times', 'bold');
+  doc.setFontSize(12);
+  const titleText = 'TRANSKRIP NILAI';
+  doc.text(titleText, centerX, 49, { align: 'center' });
+  const titleWidth = doc.getTextWidth(titleText);
+  doc.setLineWidth(0.4);
+  doc.line(centerX - titleWidth / 2, 49.8, centerX + titleWidth / 2, 49.8);
+
+  const docNumber = formatTranscriptDocumentNumber(
+    school.transcriptNumberFormat,
+    student,
+    school,
+    orderIndex
+  );
+  doc.setFont('times', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(`Nomor : ${docNumber}`, centerX, 54.5, { align: 'center' });
+
+  // Identitas Siswa (8 baris persis TN.png)
+  const diplomaText =
+    (student.diplomaNumber || '').trim() ||
+    (school.diplomaNumberDefault || '').trim() ||
+    '(Belum Terbit)';
+  const gradDateText = formatIndonesianTitleDate(
+    student.graduationDate || school.graduationDate,
+    '2 Juni 2026'
+  );
+  const birthPlaceDate = formatTranscriptBirthPlaceDate(student.pob, student.dob);
+
+  const identityData: Array<[string, string, string, boolean]> = [
+    ['Satuan Pendidikan', ':', school.name || 'SMP Negeri 1 Rangsang', true],
+    ['Nomor Pokok Sekolah Nasional', ':', school.npsn || '10400880', true],
+    ['Nama Lengkap', ':', (student.name || '-').toUpperCase(), true],
+    ['Tempat, Tanggal Lahir', ':', birthPlaceDate, true],
+    ['Nomor Induk Siswa', ':', student.nis || '-', true],
+    ['Nomor Induk Siswa Nasional', ':', student.nisn || '-', true],
+    ['Nomor Ijazah', ':', diplomaText, true],
+    ['Tanggal Kelulusan', ':', gradDateText, false]
+  ];
+
+  autoTable(doc, {
+    startY: 58,
+    body: identityData.map(([label, colon, val]) => [label, colon, val]),
+    theme: 'plain',
+    styles: {
+      font: 'times',
+      fontSize: 10,
+      cellPadding: { top: 0.75, bottom: 0.75, left: 0.5, right: 0.5 },
+      textColor: [0, 0, 0]
+    },
+    columnStyles: {
+      0: { cellWidth: 54 },
+      1: { cellWidth: 4, halign: 'center' },
+      2: { cellWidth: 120 }
+    },
+    didParseCell: (data) => {
+      if (data.section === 'body' && data.column.index === 2) {
+        const isBoldVal = identityData[data.row.index]?.[3];
+        data.cell.styles.fontStyle = isBoldVal ? 'bold' : 'normal';
+      }
+    },
+    margin: { left: margin + 2, right: margin }
+  });
+
+  // Tabel Nilai 11 Mata Pelajaran (Persis TN.png)
+  const mlRow = computation.rows.find((r) => r.isMuatanLokalParent);
+  const ml1Label = school.muatanLokal1Label?.trim() || 'Budaya Melayu Kab. Kepulauan Meranti';
+  const ml2Label = school.muatanLokal2Label?.trim() || '.....................';
+  const ml3Label = school.muatanLokal3Label?.trim() || '.....................';
+
+  const tableBody: any[] = [];
+  computation.rows
+    .filter((r) => !r.isMuatanLokalParent)
+    .forEach((row) => {
+      tableBody.push([
+        { content: `${row.no}.`, styles: { halign: 'center' } },
+        { content: row.label, styles: { halign: 'left' } },
+        {
+          content: row.finalValue !== null ? formatTranscriptDecimal(row.finalValue) : '',
+          styles: { halign: 'center', fontStyle: 'bold' }
+        }
+      ]);
+    });
+
+  // Baris 11: Muatan Lokal dengan rowSpan=4 pada kolom No.
+  tableBody.push([
+    { content: '11.', rowSpan: 4, styles: { halign: 'center', valign: 'top' } },
+    { content: 'Muatan Lokal', styles: { halign: 'left', fontStyle: 'bold' } },
+    { content: '', styles: { halign: 'center' } }
+  ]);
+  tableBody.push([
+    { content: `   a. ${ml1Label}`, styles: { halign: 'left' } },
+    {
+      content: mlRow?.finalValue !== null && mlRow?.finalValue !== undefined
+        ? formatTranscriptDecimal(mlRow.finalValue)
+        : '',
+      styles: { halign: 'center', fontStyle: 'bold' }
+    }
+  ]);
+  tableBody.push([
+    { content: `   b. ${ml2Label}`, styles: { halign: 'left' } },
+    { content: '', styles: { halign: 'center' } }
+  ]);
+  tableBody.push([
+    { content: `   c. ${ml3Label}`, styles: { halign: 'left' } },
+    { content: '', styles: { halign: 'center' } }
+  ]);
+
+  // Footer Baris JUMLAH NILAI & RATA-RATA NILAI
+  tableBody.push([
+    {
+      content: 'JUMLAH NILAI',
+      colSpan: 2,
+      styles: { halign: 'center', fontStyle: 'bold' }
+    },
+    {
+      content: computation.totalScore !== null ? formatTranscriptDecimal(computation.totalScore) : '-',
+      styles: { halign: 'center', fontStyle: 'bold' }
+    }
+  ]);
+  tableBody.push([
+    {
+      content: 'RATA-RATA NILAI',
+      colSpan: 2,
+      styles: { halign: 'center', fontStyle: 'bold' }
+    },
+    {
+      content: computation.averageScore !== null ? formatTranscriptDecimal(computation.averageScore) : '-',
+      styles: { halign: 'center', fontStyle: 'bold' }
+    }
+  ]);
+
+  const tableStartY = ((doc as any).lastAutoTable?.finalY || 100) + 3.5;
+
+  autoTable(doc, {
+    startY: tableStartY,
+    head: [['No.', 'Mata Pelajaran', 'Nilai']],
+    body: tableBody,
+    theme: 'grid',
+    styles: {
+      font: 'times',
+      fontSize: 10,
+      cellPadding: { top: 1.55, bottom: 1.55, left: 2.5, right: 2.5 },
+      lineColor: [0, 0, 0],
+      lineWidth: 0.25,
+      textColor: [0, 0, 0]
+    },
+    headStyles: {
+      fillColor: [244, 244, 244],
+      textColor: [0, 0, 0],
+      fontStyle: 'bold',
+      halign: 'center',
+      lineColor: [0, 0, 0],
+      lineWidth: 0.3
+    },
+    columnStyles: {
+      0: { cellWidth: 14, halign: 'center' },
+      1: { cellWidth: 132 },
+      2: { cellWidth: 34, halign: 'center' }
+    },
+    margin: { left: margin, right: margin }
+  });
+
+  // Tanda Tangan Kepala Sekolah (kanan bawah, TANPA stempel)
+  const finalTableY = (doc as any).lastAutoTable?.finalY || 240;
+  const signY = Math.min(finalTableY + 8, 250);
+  const signCenterX = pageWidth - margin - 34;
+
+  const signPlace = school.transcriptSignPlace || school.reportPlace || 'Tanjungsamak';
+  const headmasterName = school.transcriptHeadmasterName || school.headmasterName || 'KAMARUDDIN, S.Pd';
+  const headmasterNip = school.transcriptHeadmasterNip || school.headmasterNip || '197104241997081001';
+  const schoolShortTitle = school.name || 'SMP Negeri 1 Rangsang';
+
+  doc.setFont('times', 'normal');
+  doc.setFontSize(10);
+  doc.text(`${signPlace}, ${gradDateText}`, signCenterX, signY, { align: 'center' });
+
+  doc.setFont('times', 'bold');
+  doc.text(`Kepala ${schoolShortTitle},`, signCenterX, signY + 4.8, { align: 'center' });
+
+  const nameY = signY + 24;
+  doc.setFont('times', 'bold');
+  doc.text(headmasterName, signCenterX, nameY, { align: 'center' });
+  const hmWidth = doc.getTextWidth(headmasterName);
+  doc.setLineWidth(0.3);
+  doc.line(signCenterX - hmWidth / 2, nameY + 0.8, signCenterX + hmWidth / 2, nameY + 0.8);
+
+  doc.setFont('times', 'normal');
+  doc.text(`NIP. ${headmasterNip}`, signCenterX, nameY + 4.8, { align: 'center' });
+};
+
+export const buildOfficialTranscriptPDFDoc = async (
+  opts: OfficialTranscriptPDFOptions
+): Promise<jsPDF> => {
+  const [merantiLogoBase64, tutWuriLogoBase64] = await Promise.all([
+    getMerantiLogoDataUrl(opts.school.schoolLogo).catch(() => ''),
+    getTutWuriHandayaniDataUrl().catch(() => '')
+  ]);
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4'
+  });
+
+  renderOfficialTranscriptPage(doc, opts, merantiLogoBase64, tutWuriLogoBase64);
+  return doc;
+};
+
+export const generateOfficialTranscriptPDF = async (opts: OfficialTranscriptPDFOptions) => {
+  const doc = await buildOfficialTranscriptPDFDoc(opts);
+  const safeName = (opts.student.name || 'Siswa').replace(/\s+/g, '_');
+  const safeNisn = opts.student.nisn || opts.student.nis || 'TN';
+  doc.save(`Transkrip_Nilai_${safeNisn}_${safeName}.pdf`);
+};
+
+export const generateBatchOfficialTranscriptPDF = async (
+  students: Student[],
+  opts: Omit<OfficialTranscriptPDFOptions, 'student' | 'orderIndex' | 'computationOverride'>
+) => {
+  if (students.length === 0) return;
+
+  const [merantiLogoBase64, tutWuriLogoBase64] = await Promise.all([
+    getMerantiLogoDataUrl(opts.school.schoolLogo).catch(() => ''),
+    getTutWuriHandayaniDataUrl().catch(() => '')
+  ]);
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4'
+  });
+
+  students.forEach((student, idx) => {
+    if (idx > 0) doc.addPage();
+    renderOfficialTranscriptPage(
+      doc,
+      {
+        ...opts,
+        student,
+        classroom: opts.classrooms.find((c) => c.id === student.classId) || opts.classroom,
+        orderIndex: idx + 1
+      },
+      merantiLogoBase64,
+      tutWuriLogoBase64
+    );
+  });
+
+  const classLabel = (opts.classroom?.name || 'Semua_Kelas').replace(/\s+/g, '_');
+  doc.save(`Transkrip_Nilai_Kolektif_${classLabel}.pdf`);
+};
+
+export interface PengolahanNilaiTabelPDFOptions {
+  schoolName?: string;
+  school?: Partial<SchoolProfile>;
+  classroom: Classroom;
+  subject: Subject;
+  academicYear: string;
+  semester: 'Ganjil' | 'Genap';
+  teacherName: string;
+  teacherNip?: string;
+  columns: Array<{ key: string; label: string; subLabel?: string; chapterId?: string }>;
+  rows: Array<{
+    no: number;
+    nisn: string;
+    name: string;
+    chapterScores: Record<string, number | undefined>;
+    columnScores?: Record<string, number | string | undefined>;
+    sasScore?: number;
+    finalScore?: number;
+  }>;
+}
+
+export const buildPengolahanNilaiTabelPDFDoc = (
+  opts: PengolahanNilaiTabelPDFOptions,
+  logoBase64?: string
+): jsPDF => {
+  const {
+    schoolName = 'SMP Negeri 1 Rangsang',
+    school,
+    classroom,
+    subject,
+    academicYear,
+    semester,
+    teacherName,
+    teacherNip,
+    columns,
+    rows
+  } = opts;
+
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: 'a4'
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 14;
+
+  const schoolNpsn = school?.npsn || '10400880';
+  const schoolAddress = school?.address || 'Jl. Pelajar Desa Tanjungsamak';
+  const schoolKec = school?.kecamatan || 'Rangsang';
+  const schoolKab = school?.kabupaten || 'Kepulauan Meranti';
+  const reportPlace = school?.reportPlace || schoolKec || 'Tanjungsamak';
+  const reportDate =
+    school?.reportDate ||
+    new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+
+  if (logoBase64) {
+    try {
+      doc.addImage(logoBase64, 'PNG', margin, 9.5, 16.5, 16.5);
+    } catch {}
+  }
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text(`PEMERINTAH KABUPATEN ${schoolKab.toUpperCase()}`, pageWidth / 2, 13, { align: 'center' });
+  doc.text('DINAS PENDIDIKAN DAN KEBUDAYAAN', pageWidth / 2, 17.5, { align: 'center' });
+  doc.setFontSize(13);
+  doc.text(schoolName.toUpperCase(), pageWidth / 2, 23, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `NPSN: ${schoolNpsn} • ${schoolAddress}, Kec. ${schoolKec}, Kab. ${schoolKab}`,
+    pageWidth / 2,
+    27,
+    { align: 'center' }
+  );
+
+  doc.setDrawColor(30, 41, 59);
+  doc.setLineWidth(0.7);
+  doc.line(margin, 29.5, pageWidth - margin, 29.5);
+  doc.setLineWidth(0.2);
+  doc.line(margin, 30.5, pageWidth - margin, 30.5);
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text('REKAPITULASI NILAI SEMUA BAB (SUMATIF MATERI), NILAI SAS & NILAI AKHIR RAPOR', pageWidth / 2, 36.5, {
+    align: 'center'
+  });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`Tahun Pelajaran ${academicYear} • Semester ${semester}`, pageWidth / 2, 41, {
+    align: 'center'
+  });
+
+  autoTable(doc, {
+    startY: 44,
+    body: [
+      ['Mata Pelajaran', ':', `${subject.name} (${subject.code || '-'})`, 'Kelas / Rombel', ':', classroom.name],
+      ['Guru Pengampu', ':', teacherNip ? `${teacherName} (NIP. ${teacherNip})` : teacherName, 'Jumlah Siswa', ':', `${rows.length} Peserta Didik`]
+    ],
+    theme: 'plain',
+    styles: { fontSize: 8, cellPadding: 1.2, textColor: [30, 41, 59], fillColor: [248, 250, 252] },
+    columnStyles: {
+      0: { cellWidth: 32, fontStyle: 'bold', textColor: [71, 85, 105] },
+      1: { cellWidth: 3, halign: 'center' },
+      2: { cellWidth: 98, fontStyle: 'bold' },
+      3: { cellWidth: 32, fontStyle: 'bold', textColor: [71, 85, 105] },
+      4: { cellWidth: 3, halign: 'center' },
+      5: { cellWidth: 65, fontStyle: 'bold' }
+    },
+    margin: { left: margin, right: margin },
+    tableLineColor: [226, 232, 240],
+    tableLineWidth: 0.2
+  });
+
+  const headColumns = [
+    'No',
+    'NISN / NIS',
+    'Nama Peserta Didik',
+    ...columns.map((c) => c.label || 'BAB'),
+    'Nilai SAS',
+    'Nilai Akhir'
+  ];
+
+  const tableBody = rows.map((r) => {
+    const chapterVals = columns.map((col) => {
+      const val =
+        r.columnScores?.[col.key] !== undefined && r.columnScores?.[col.key] !== null && r.columnScores?.[col.key] !== ''
+          ? r.columnScores[col.key]
+          : (col.chapterId ? r.chapterScores[col.chapterId] : undefined);
+      return val !== undefined && val !== null && val !== '' && val !== '-' ? String(val) : '-';
+    });
+    return [
+      String(r.no),
+      r.nisn || '-',
+      r.name,
+      ...chapterVals,
+      r.sasScore !== undefined && r.sasScore !== null ? String(r.sasScore) : '-',
+      r.finalScore !== undefined && r.finalScore !== null ? String(r.finalScore) : '-'
+    ];
+  });
+
+  const tableStartY = ((doc as any).lastAutoTable?.finalY || 58) + 4;
+
+  autoTable(doc, {
+    startY: tableStartY,
+    head: [headColumns],
+    body: tableBody,
+    theme: 'grid',
+    styles: {
+      fontSize: 7.5,
+      cellPadding: 1.5,
+      lineColor: [203, 213, 225],
+      lineWidth: 0.15,
+      textColor: [30, 41, 59],
+      valign: 'middle'
+    },
+    headStyles: {
+      fillColor: [241, 245, 249],
+      textColor: [15, 23, 42],
+      fontStyle: 'bold',
+      halign: 'center'
+    },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 10 },
+      1: { halign: 'center', cellWidth: 26 },
+      2: { cellWidth: 64, fontStyle: 'bold' }
+    },
+    didParseCell: (data) => {
+      if (data.section === 'body' && data.column.index >= 3) {
+        data.cell.styles.halign = 'center';
+        if (data.column.index === headColumns.length - 1) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [30, 64, 175];
+          data.cell.styles.fillColor = [239, 246, 255];
+        }
+      }
+    },
+    margin: { left: margin, right: margin }
+  });
+
+  let signY = ((doc as any).lastAutoTable?.finalY || 140) + 8;
+  if (signY + 28 > pageHeight - 10) {
+    doc.addPage();
+    signY = 15;
+  }
+
+  const rightSignX = pageWidth - margin - 62;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(30, 41, 59);
+  doc.text(`${reportPlace}, ${reportDate}`, rightSignX, signY);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Guru Mata Pelajaran,', rightSignX, signY + 4.5);
+  doc.text(teacherName || '-', rightSignX, signY + 22);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.text(teacherNip ? `NIP. ${teacherNip}` : 'NIP. -', rightSignX, signY + 26);
+
+  return doc;
+};
+
+export const generatePengolahanNilaiTabelPDF = async (opts: PengolahanNilaiTabelPDFOptions) => {
+  let logoBase64 = '';
+  try {
+    logoBase64 = await getTutWuriHandayaniDataUrl();
+  } catch {
+    logoBase64 = '';
+  }
+  const doc = buildPengolahanNilaiTabelPDFDoc(opts, logoBase64);
+  const safeClass = opts.classroom.name.replace(/\s+/g, '_');
+  const safeSubject = (opts.subject.code || opts.subject.name).replace(/\s+/g, '_');
+  const safeYear = opts.academicYear.replace(/\//g, '-');
+  doc.save(`Rekap_Nilai_Tabel_${safeSubject}_${safeClass}_${safeYear}_${opts.semester}.pdf`);
+};
+
 
 
 

@@ -25,6 +25,12 @@ import {
   normalizeAcademicYearValue,
   normalizeSemesterValue
 } from '../utils/electiveSubjectHelper';
+import {
+  OFFICIAL_TRANSCRIPT_SUBJECT_DEFS,
+  getSemesterIndexForAssessmentScore,
+  resolveSubjectForTranscriptDef,
+  roundToTwoDecimals
+} from '../utils/transcriptHelper';
 
 // 1. Export Students to Excel
 export const exportStudentsToExcel = (
@@ -857,4 +863,426 @@ export const exportKokurikulerReportToExcel = (
     `Laporan_Kokurikuler_${schoolName.replace(/\s+/g, '_')}_${academicYear.replace('/', '-')}_${semester}.xlsx`
   );
 };
+
+// ---------------------------------------------------------------------------
+// Pengolahan Nilai Akademik (S1-S6) & Nilai Ujian Sekolah (US) Excel Helpers
+// ---------------------------------------------------------------------------
+
+const parseDecimalInput = (raw: unknown): { empty: boolean; valid: boolean; value?: number } => {
+  if (raw === null || raw === undefined || String(raw).trim() === '') {
+    return { empty: true, valid: true };
+  }
+  const normalized = String(raw).trim().replace(',', '.');
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num < 0 || num > 100) {
+    return { empty: false, valid: false };
+  }
+  return { empty: false, valid: true, value: roundToTwoDecimals(num) };
+};
+
+export const exportUsScoresToExcel = (
+  students: Student[],
+  classroom: Classroom | undefined,
+  subjects: Subject[],
+  schoolName: string = 'SMP_Negeri_1_Rangsang'
+) => {
+  const mappedDefs = OFFICIAL_TRANSCRIPT_SUBJECT_DEFS.map((def) => {
+    const matched = resolveSubjectForTranscriptDef(def, subjects);
+    return {
+      def,
+      subjectId: matched?.id || def.subjectId,
+      code: matched?.code || `MAPEL${def.no}`,
+      headerLabel:
+        def.isMuatanLokalParent
+          ? `[${matched?.code || 'BMR'}] Budaya Melayu (Muatan Lokal)`
+          : `[${matched?.code || `M${def.no}`}] ${def.label}`
+    };
+  });
+
+  const rows: any[][] = [
+    ['FORMAT INPUT NILAI UJIAN SEKOLAH (US) - TRANSKRIP NILAI'],
+    ['SEKOLAH', schoolName, 'ROMBEL', classroom?.name || 'Semua Rombel'],
+    ['PETUNJUK', 'Isi nilai angka 0 - 100 (mendukung desimal, misal 84.50). Jangan ubah kolom NISN/NAMA_SISWA.'],
+    [],
+    ['NO', 'NIS', 'NISN', 'NAMA_SISWA', 'ROMBEL', ...mappedDefs.map((m) => m.headerLabel)]
+  ];
+
+  students.forEach((std, idx) => {
+    const row: any[] = [
+      idx + 1,
+      std.nis || '-',
+      std.nisn || '-',
+      std.name,
+      classroom?.name || '-'
+    ];
+    mappedDefs.forEach((m) => {
+      const val = std.usScores?.[m.subjectId] ?? std.usScores?.[m.def.subjectId];
+      row.push(typeof val === 'number' && Number.isFinite(val) ? val : '');
+    });
+    rows.push(row);
+  });
+
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [
+    { wch: 5 },
+    { wch: 12 },
+    { wch: 15 },
+    { wch: 30 },
+    { wch: 14 },
+    ...mappedDefs.map(() => ({ wch: 24 }))
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Input_Nilai_US');
+  const classTag = (classroom?.name || 'Semua_Kelas').replace(/\s+/g, '_');
+  XLSX.writeFile(wb, `Template_Nilai_US_${classTag}.xlsx`);
+};
+
+export interface ParseUsScoresResult {
+  updates: Record<string, Record<string, number>>;
+  matchedStudentCount: number;
+  updatedCellCount: number;
+  errors: string[];
+}
+
+export const parseUsScoresExcelFile = async (
+  file: File,
+  students: Student[],
+  subjects: Subject[]
+): Promise<ParseUsScoresResult> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const data = e.target?.result;
+        const workbook = XLSX.read(data, { type: 'binary' });
+        const sheetName = workbook.SheetNames.includes('Input_Nilai_US')
+          ? 'Input_Nilai_US'
+          : workbook.SheetNames[0];
+        if (!sheetName) {
+          reject(new Error('File Excel kosong.'));
+          return;
+        }
+        const matrix = XLSX.utils.sheet_to_json<any[]>(workbook.Sheets[sheetName], {
+          header: 1,
+          defval: ''
+        });
+
+        let headerRowIdx = -1;
+        for (let r = 0; r < Math.min(15, matrix.length); r++) {
+          const cells = (matrix[r] || []).map((c) => String(c || '').trim().toUpperCase());
+          if (cells.includes('NAMA_SISWA') || cells.includes('NISN')) {
+            headerRowIdx = r;
+            break;
+          }
+        }
+        if (headerRowIdx === -1) {
+          reject(new Error('Kolom header NAMA_SISWA / NISN tidak ditemukan. Gunakan template resmi Excel Nilai US.'));
+          return;
+        }
+
+        const headers = (matrix[headerRowIdx] || []).map((c) => String(c || '').trim());
+        const nisIdx = headers.findIndex((h) => h.toUpperCase() === 'NIS');
+        const nisnIdx = headers.findIndex((h) => h.toUpperCase() === 'NISN');
+        const nameIdx = headers.findIndex((h) => h.toUpperCase() === 'NAMA_SISWA');
+
+        const mappedDefs = OFFICIAL_TRANSCRIPT_SUBJECT_DEFS.map((def) => {
+          const matched = resolveSubjectForTranscriptDef(def, subjects);
+          return {
+            def,
+            subjectId: matched?.id || def.subjectId,
+            code: (matched?.code || '').toLowerCase()
+          };
+        });
+
+        const colToSubjectId = new Map<number, string>();
+        headers.forEach((h, cIdx) => {
+          if ([nisIdx, nisnIdx, nameIdx].includes(cIdx)) return;
+          const upper = h.toUpperCase();
+          if (upper === 'NO' || upper === 'ROMBEL' || upper === 'KELAS') return;
+          const codeMatch = h.match(/^\[([^\]]+)\]/);
+          const extractedCode = codeMatch ? codeMatch[1].trim().toLowerCase() : '';
+          const lower = h.toLowerCase();
+
+          const found = mappedDefs.find((m) => {
+            if (extractedCode && m.code && m.code === extractedCode) return true;
+            if (lower.includes(m.def.label.toLowerCase())) return true;
+            return m.def.matchKeywords.some((kw) => lower.includes(kw));
+          });
+          if (found) {
+            colToSubjectId.set(cIdx, found.subjectId);
+          }
+        });
+
+        if (colToSubjectId.size === 0) {
+          reject(new Error('Tidak ada kolom mata pelajaran yang dikenali pada file Excel.'));
+          return;
+        }
+
+        const byNisn = new Map<string, Student>();
+        const byNis = new Map<string, Student>();
+        const byName = new Map<string, Student>();
+        students.forEach((s) => {
+          if (s.nisn) byNisn.set(s.nisn.trim(), s);
+          if (s.nis) byNis.set(s.nis.trim(), s);
+          byName.set(s.name.trim().toLowerCase(), s);
+        });
+
+        const updates: Record<string, Record<string, number>> = {};
+        const errors: string[] = [];
+        let matchedStudentCount = 0;
+        let updatedCellCount = 0;
+
+        for (let r = headerRowIdx + 1; r < matrix.length; r++) {
+          const row = matrix[r] || [];
+          const rawNisn = nisnIdx >= 0 ? String(row[nisnIdx] || '').trim() : '';
+          const rawNis = nisIdx >= 0 ? String(row[nisIdx] || '').trim() : '';
+          const rawName = nameIdx >= 0 ? String(row[nameIdx] || '').trim() : '';
+          if (!rawNisn && !rawNis && !rawName) continue;
+
+          const std =
+            (rawNisn && byNisn.get(rawNisn)) ||
+            (rawNis && byNis.get(rawNis)) ||
+            (rawName && byName.get(rawName.toLowerCase()));
+
+          if (!std) {
+            errors.push(`Baris ${r + 1}: Siswa "${rawName || rawNisn || rawNis}" tidak ditemukan.`);
+            continue;
+          }
+
+          matchedStudentCount += 1;
+          const studentPatch: Record<string, number> = {};
+
+          colToSubjectId.forEach((subjectId, colIdx) => {
+            const parsed = parseDecimalInput(row[colIdx]);
+            if (!parsed.valid) {
+              errors.push(`Baris ${r + 1} (${std.name}): Nilai "${row[colIdx]}" tidak valid (harus 0-100).`);
+              return;
+            }
+            if (!parsed.empty && parsed.value !== undefined) {
+              studentPatch[subjectId] = parsed.value;
+              updatedCellCount += 1;
+            }
+          });
+
+          if (Object.keys(studentPatch).length > 0) {
+            updates[std.id] = studentPatch;
+          }
+        }
+
+        resolve({ updates, matchedStudentCount, updatedCellCount, errors });
+      } catch (err: any) {
+        reject(new Error(`Gagal membaca Excel Nilai US: ${err?.message || err}`));
+      }
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca berkas Excel.'));
+    reader.readAsBinaryString(file);
+  });
+};
+
+export const exportSemester1to6Excel = (
+  students: Student[],
+  classroom: Classroom | undefined,
+  subject: Subject,
+  scores: AssessmentScore[],
+  classrooms: Classroom[],
+  activeAcademicYear: string
+) => {
+  const rows: any[][] = [
+    ['FORMAT INPUT NILAI SEMESTER 1 S/D 6 (BUKU INDUK & TRANSKRIP)'],
+    ['MATA_PELAJARAN', subject.name, 'KODE_MAPEL', subject.code],
+    ['ROMBEL', classroom?.name || 'Semua Rombel', 'TAHUN_AKTIF', activeAcademicYear],
+    ['PETUNJUK', 'Isi nilai angka 0 - 100 pada kolom SM_1 sampai SM_6. Jangan ubah NISN atau NAMA_SISWA.'],
+    [],
+    [
+      'NO',
+      'NIS',
+      'NISN',
+      'NAMA_SISWA',
+      'SM_1_VII_GANJIL',
+      'SM_2_VII_GENAP',
+      'SM_3_VIII_GANJIL',
+      'SM_4_VIII_GENAP',
+      'SM_5_IX_GANJIL',
+      'SM_6_IX_GENAP',
+      'RERATA_S1_S6'
+    ]
+  ];
+
+  students.forEach((std, idx) => {
+    const stdClass = classrooms.find((c) => c.id === std.classId);
+    const semArr: (number | null)[] = [null, null, null, null, null, null];
+    scores
+      .filter((sc) => sc.studentId === std.id && sc.subjectId === subject.id && hasEnteredNumericScore(sc))
+      .forEach((sc) => {
+        const sIdx = getSemesterIndexForAssessmentScore(sc, classrooms, stdClass, activeAcademicYear);
+        const val = sc.manualFinalScore ?? sc.finalScore;
+        if (sIdx !== null && sIdx >= 0 && sIdx < 6 && typeof val === 'number') {
+          semArr[sIdx] = val;
+        }
+      });
+
+    const valid = semArr.filter((v): v is number => v !== null && v > 0);
+    const avg = valid.length > 0 ? roundToTwoDecimals(valid.reduce((a, b) => a + b, 0) / valid.length) : '';
+
+    rows.push([
+      idx + 1,
+      std.nis || '-',
+      std.nisn || '-',
+      std.name,
+      ...semArr.map((v) => (v !== null ? v : '')),
+      avg
+    ]);
+  });
+
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [
+    { wch: 5 },
+    { wch: 12 },
+    { wch: 15 },
+    { wch: 30 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 14 }
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Input_Nilai_S1_S6');
+  const classTag = (classroom?.name || 'Semua').replace(/\s+/g, '_');
+  const subTag = (subject.code || subject.name).replace(/\s+/g, '_');
+  XLSX.writeFile(wb, `Nilai_S1_S6_${subTag}_${classTag}.xlsx`);
+};
+
+export interface ParseSemester1to6Result {
+  updates: Record<string, (number | null)[]>;
+  matchedStudentCount: number;
+  updatedCellCount: number;
+  errors: string[];
+}
+
+export const parseSemester1to6ExcelFile = async (
+  file: File,
+  students: Student[]
+): Promise<ParseSemester1to6Result> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const data = e.target?.result;
+        const workbook = XLSX.read(data, { type: 'binary' });
+        const sheetName = workbook.SheetNames.includes('Input_Nilai_S1_S6')
+          ? 'Input_Nilai_S1_S6'
+          : workbook.SheetNames[0];
+        if (!sheetName) {
+          reject(new Error('File Excel kosong.'));
+          return;
+        }
+        const matrix = XLSX.utils.sheet_to_json<any[]>(workbook.Sheets[sheetName], {
+          header: 1,
+          defval: ''
+        });
+
+        let headerRowIdx = -1;
+        for (let r = 0; r < Math.min(15, matrix.length); r++) {
+          const cells = (matrix[r] || []).map((c) => String(c || '').trim().toUpperCase());
+          if (cells.includes('NAMA_SISWA') || cells.includes('NISN')) {
+            headerRowIdx = r;
+            break;
+          }
+        }
+        if (headerRowIdx === -1) {
+          reject(new Error('Header NAMA_SISWA / NISN tidak ditemukan pada berkas Excel.'));
+          return;
+        }
+
+        const headers = (matrix[headerRowIdx] || []).map((c) => String(c || '').trim().toUpperCase());
+        const nisIdx = headers.findIndex((h) => h === 'NIS');
+        const nisnIdx = headers.findIndex((h) => h === 'NISN');
+        const nameIdx = headers.findIndex((h) => h === 'NAMA_SISWA');
+
+        const semColIndices: (number | null)[] = [1, 2, 3, 4, 5, 6].map((num) => {
+          const idx = headers.findIndex(
+            (h) =>
+              h.startsWith(`SM_${num}`) ||
+              h.startsWith(`SM ${num}`) ||
+              h === `S${num}` ||
+              h.includes(`SEMESTER ${num}`) ||
+              h.includes(`SEMESTER_${num}`)
+          );
+          return idx >= 0 ? idx : null;
+        });
+
+        if (semColIndices.every((i) => i === null)) {
+          reject(new Error('Kolom SM_1 s/d SM_6 tidak ditemukan pada file Excel.'));
+          return;
+        }
+
+        const byNisn = new Map<string, Student>();
+        const byNis = new Map<string, Student>();
+        const byName = new Map<string, Student>();
+        students.forEach((s) => {
+          if (s.nisn) byNisn.set(s.nisn.trim(), s);
+          if (s.nis) byNis.set(s.nis.trim(), s);
+          byName.set(s.name.trim().toLowerCase(), s);
+        });
+
+        const updates: Record<string, (number | null)[]> = {};
+        const errors: string[] = [];
+        let matchedStudentCount = 0;
+        let updatedCellCount = 0;
+
+        for (let r = headerRowIdx + 1; r < matrix.length; r++) {
+          const row = matrix[r] || [];
+          const rawNisn = nisnIdx >= 0 ? String(row[nisnIdx] || '').trim() : '';
+          const rawNis = nisIdx >= 0 ? String(row[nisIdx] || '').trim() : '';
+          const rawName = nameIdx >= 0 ? String(row[nameIdx] || '').trim() : '';
+          if (!rawNisn && !rawNis && !rawName) continue;
+
+          const std =
+            (rawNisn && byNisn.get(rawNisn)) ||
+            (rawNis && byNis.get(rawNis)) ||
+            (rawName && byName.get(rawName.toLowerCase()));
+
+          if (!std) {
+            errors.push(`Baris ${r + 1}: Siswa "${rawName || rawNisn || rawNis}" tidak ditemukan.`);
+            continue;
+          }
+
+          matchedStudentCount += 1;
+          const semArr: (number | null)[] = [null, null, null, null, null, null];
+          let hasAny = false;
+
+          semColIndices.forEach((colIdx, sIdx) => {
+            if (colIdx === null) return;
+            const parsed = parseDecimalInput(row[colIdx]);
+            if (!parsed.valid) {
+              errors.push(`Baris ${r + 1} (${std.name}) Sm ${sIdx + 1}: Nilai "${row[colIdx]}" harus 0-100.`);
+              return;
+            }
+            if (!parsed.empty && parsed.value !== undefined) {
+              semArr[sIdx] = parsed.value;
+              updatedCellCount += 1;
+              hasAny = true;
+            }
+          });
+
+          if (hasAny) {
+            updates[std.id] = semArr;
+          }
+        }
+
+        resolve({ updates, matchedStudentCount, updatedCellCount, errors });
+      } catch (err: any) {
+        reject(new Error(`Gagal membaca Excel Nilai S1-S6: ${err?.message || err}`));
+      }
+    };
+    reader.onerror = () => reject(new Error('Gagal membuka berkas Excel.'));
+    reader.readAsBinaryString(file);
+  });
+};
+
 

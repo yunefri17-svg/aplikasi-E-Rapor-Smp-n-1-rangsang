@@ -30,6 +30,8 @@ import {
   FileText,
   Info,
   Lock,
+  Loader2,
+  Printer,
   RotateCcw,
   Save,
   ShieldCheck,
@@ -37,9 +39,10 @@ import {
   Upload,
   X
 } from 'lucide-react';
+import { generatePengolahanNilaiTabelPDF } from '../services/pdfService';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortStudentsAlphabetically } from '../utils/studentSort';
-import { getVisibleSubjectsForUser } from '../utils/teacherAssignmentHelper';
+import { getVisibleSubjectsForUser, resolveTeacherForUser } from '../utils/teacherAssignmentHelper';
 import {
   authorizeSubjectAssessmentWrite,
   getAuthorizedSubjectClassIds
@@ -52,6 +55,7 @@ import {
 } from '../utils/assessmentCalculation';
 import {
   isStudentParticipatingInSubject,
+  matchesAssignmentPeriod,
   normalizeAcademicYearValue,
   normalizeSemesterValue
 } from '../utils/electiveSubjectHelper';
@@ -204,6 +208,69 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
     [classrooms, selectedClassId]
   );
 
+  const currentTeacher = useMemo(
+    () => resolveTeacherForUser(currentUser, teachers),
+    [teachers, currentUser]
+  );
+
+  const subjectTeacherInfo = useMemo(() => {
+    const normYear = normalizeAcademicYearValue(selectedYear);
+    const normSem = normalizeSemesterValue(selectedSemester);
+
+    const periodMatch = teachingAssignments.find(
+      (ta) =>
+        ta.subjectId === selectedSubjectId &&
+        ta.classId === selectedClassId &&
+        matchesAssignmentPeriod(ta, normYear, selectedSemester as 'Ganjil' | 'Genap')
+    );
+    const anyTaMatch =
+      periodMatch ||
+      teachingAssignments.find(
+        (ta) =>
+          ta.subjectId === selectedSubjectId &&
+          ta.classId === selectedClassId &&
+          ta.status !== 'inactive'
+      );
+
+    if (anyTaMatch) {
+      const matchedTeacher =
+        teachers.find((t) => t.id === anyTaMatch.teacherId) ||
+        teachers.find(
+          (t) =>
+            t.name.trim().toLowerCase() === (anyTaMatch.teacherName || '').trim().toLowerCase()
+        );
+      if (matchedTeacher) {
+        return { name: matchedTeacher.name, nip: matchedTeacher.nip };
+      }
+      if (anyTaMatch.teacherName) {
+        return { name: anyTaMatch.teacherName, nip: undefined };
+      }
+    }
+
+    if (currentTeacher && currentUser.role === 'guru') {
+      return { name: currentTeacher.name, nip: currentTeacher.nip };
+    }
+
+    const bySubjectTaught = selectedSubjectId
+      ? teachers.find((t) => (t.subjectsTaught || []).includes(selectedSubjectId))
+      : undefined;
+    if (bySubjectTaught) {
+      return { name: bySubjectTaught.name, nip: bySubjectTaught.nip };
+    }
+
+    return { name: currentTeacher?.name || currentUser.name || '-', nip: currentTeacher?.nip };
+  }, [
+    teachingAssignments,
+    teachers,
+    selectedSubjectId,
+    selectedClassId,
+    selectedYear,
+    selectedSemester,
+    currentTeacher,
+    currentUser.name,
+    currentUser.role
+  ]);
+
   const writeAuth = useMemo(
     () =>
       authorizeSubjectAssessmentWrite({
@@ -339,6 +406,97 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [allowAdminOverrideLocked, setAllowAdminOverrideLocked] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+
+  const handleDownloadPdf = async () => {
+    if (!selectedSubject || !selectedClassroom) return;
+    setIsExportingPdf(true);
+    try {
+      const activePdfCols = columns.filter((col) => {
+        return contextStudents.some((std) => {
+          const editVal = editsByStudentId[std.id]?.cellValues[col.key];
+          if (editVal !== undefined && editVal !== null && String(editVal).trim() !== '' && String(editVal).trim() !== '-') {
+            return true;
+          }
+          const stdSummatives = summativeAssessments.filter((sa) => sa.studentId === std.id);
+          const scoreDoc = existingScoreByStudentId[std.id];
+          if (col.kind === 'plan') {
+            return stdSummatives.some((sa) => sa.planId === col.id);
+          } else {
+            const hasSum = stdSummatives.some((sa) => sa.chapterId === col.id && !sa.planId);
+            const fromScore = scoreDoc?.chapterScores?.[col.id] ?? scoreDoc?.sumatifMateriScores?.[col.id];
+            return hasSum || (fromScore !== undefined && fromScore !== null);
+          }
+        });
+      });
+
+      const pdfColsSource = activePdfCols.length > 0 ? activePdfCols : columns;
+
+      const pdfCols = pdfColsSource.map((c) => ({
+        key: c.key,
+        label: c.label,
+        subLabel: c.subLabel,
+        chapterId: c.chapterId
+      }));
+
+      const pdfRows = computedRows.map((r, idx) => {
+        const editState = editsByStudentId[r.student.id] || createEmptyEditState();
+        const scoreDoc = existingScoreByStudentId[r.student.id];
+        const stdSummatives = summativeAssessments.filter((sa) => sa.studentId === r.student.id);
+        const colScores: Record<string, number | string> = {};
+
+        columns.forEach((col) => {
+          const raw = editState.cellValues[col.key];
+          if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+            colScores[col.key] = raw;
+          } else if (col.kind === 'plan') {
+            const matched = stdSummatives.filter((sa) => sa.planId === col.id);
+            if (matched.length > 0) {
+              const avg = matched.reduce((sum, sa) => sum + sa.score, 0) / matched.length;
+              colScores[col.key] = Math.round(avg * 100) / 100;
+            } else {
+              colScores[col.key] = '-';
+            }
+          } else {
+            const matchedDirect = stdSummatives.filter((sa) => sa.chapterId === col.id && !sa.planId);
+            const fromScore = scoreDoc?.chapterScores?.[col.id] ?? scoreDoc?.sumatifMateriScores?.[col.id];
+            if (matchedDirect.length > 0) {
+              const avg = matchedDirect.reduce((sum, sa) => sum + sa.score, 0) / matchedDirect.length;
+              colScores[col.key] = Math.round(avg * 100) / 100;
+            } else if (fromScore !== undefined && fromScore !== null) {
+              colScores[col.key] = fromScore;
+            } else {
+              colScores[col.key] = '-';
+            }
+          }
+        });
+
+        return {
+          no: idx + 1,
+          nisn: r.student.nisn || r.student.nis || '-',
+          name: r.student.name,
+          chapterScores: r.chapterScores,
+          columnScores: colScores,
+          sasScore: r.sasScore,
+          finalScore: r.finalScore ?? r.manualFinalScore ?? r.rawFinalScore
+        };
+      });
+
+      await generatePengolahanNilaiTabelPDF({
+        schoolName,
+        classroom: selectedClassroom,
+        subject: selectedSubject,
+        academicYear: selectedYear,
+        semester: selectedSemester,
+        teacherName: subjectTeacherInfo.name,
+        teacherNip: subjectTeacherInfo.nip,
+        columns: pdfCols,
+        rows: pdfRows
+      });
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
   const [feedbackBanner, setFeedbackBanner] = useState<{
     type: 'success' | 'warning' | 'error' | 'info';
     text: string;
@@ -1383,6 +1541,16 @@ export const PengolahanNilaiTabelView: React.FC<PengolahanNilaiTabelViewProps> =
           >
             <Download className="w-3.5 h-3.5" />
             Ekspor .xlsx
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadPdf}
+            disabled={computedRows.length === 0 || isExportingPdf}
+            className="px-3.5 py-2 rounded-xl border border-cyan-300 bg-cyan-50 hover:bg-cyan-100 disabled:opacity-50 text-cyan-900 font-bold text-xs flex items-center gap-1.5 shadow-xs transition"
+          >
+            {isExportingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Printer className="w-3.5 h-3.5" />}
+            Unduh PDF (Nilai BAB, SAS &amp; Akhir)
           </button>
 
           {!isReadOnly && (

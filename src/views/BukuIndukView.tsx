@@ -48,6 +48,10 @@ import {
   normalizeAcademicYearValue,
   normalizeSemesterValue
 } from '../utils/electiveSubjectHelper';
+import {
+  computeStudentTranscript,
+  formatTranscriptDecimal
+} from '../utils/transcriptHelper';
 
 interface BukuIndukViewProps {
   school: SchoolProfile;
@@ -493,65 +497,87 @@ export const BukuIndukView: React.FC<BukuIndukViewProps> = ({
                           <th className="px-2 py-2 text-center w-12 border-r border-slate-200">K-8 (2)</th>
                           <th className="px-2 py-2 text-center w-12 border-r border-slate-200">K-9 (1)</th>
                           <th className="px-2 py-2 text-center w-12 border-r border-slate-200">K-9 (2)</th>
-                          <th className="px-2 py-2 text-center w-14 bg-blue-50/60 font-black">Rerata</th>
+                          <th className="px-2 py-2 text-center w-14 border-r border-slate-200 bg-slate-100/70">Rerata</th>
+                          <th className="px-2 py-2 text-center w-14 border-r border-slate-200 bg-amber-50/70">Nilai US</th>
+                          <th className="px-2 py-2 text-center w-16 bg-blue-50/60 font-black">Transkrip</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {sortedSubjects.map((sub, idx) => {
-                          const studentScores = getStudentGrades(activeStudent.id).filter(
-                            (sc) => sc.subjectId === sub.id && hasEnteredNumericScore(sc)
-                          );
+                        {(() => {
+                          const studentTranscript = computeStudentTranscript({
+                            student: activeStudent,
+                            school,
+                            subjects,
+                            scores,
+                            classrooms
+                          });
 
-                          // Helper to find score by grade level and semester
-                          const getScoreByGradeAndSem = (gradeLvl: string, sem: 'Ganjil' | 'Genap') => {
-                            const matched = studentScores.find((sc) => {
-                              if (normalizeSemesterValue(sc.semester) !== normalizeSemesterValue(sem)) return false;
-                              const cls = classrooms.find((c) => c.id === sc.classId);
-                              if (cls?.gradeLevel === gradeLvl) return true;
-                              const activeCls = classrooms.find((c) => c.id === activeStudent.classId);
-                              if (
-                                activeCls?.gradeLevel === gradeLvl &&
-                                normalizeAcademicYearValue(sc.academicYear) ===
-                                  normalizeAcademicYearValue(school.activeAcademicYear)
-                              ) {
-                                return true;
-                              }
-                              return false;
-                            });
-                            return matched ? (matched.manualFinalScore ?? matched.finalScore) : undefined;
-                          };
+                          return sortedSubjects.map((sub, idx) => {
+                            const studentScores = getStudentGrades(activeStudent.id).filter(
+                              (sc) => sc.subjectId === sub.id && hasEnteredNumericScore(sc)
+                            );
 
-                          const s1 = getScoreByGradeAndSem('7', 'Ganjil');
-                          const s2 = getScoreByGradeAndSem('7', 'Genap');
-                          const s3 = getScoreByGradeAndSem('8', 'Ganjil');
-                          const s4 = getScoreByGradeAndSem('8', 'Genap');
-                          const s5 = getScoreByGradeAndSem('9', 'Ganjil');
-                          const s6 = getScoreByGradeAndSem('9', 'Genap');
+                            const getScoreByGradeAndSem = (gradeLvl: string, sem: 'Ganjil' | 'Genap') => {
+                              const matched = studentScores.find((sc) => {
+                                if (normalizeSemesterValue(sc.semester) !== normalizeSemesterValue(sem)) return false;
+                                const cls = classrooms.find((c) => c.id === sc.classId);
+                                if (cls?.gradeLevel === gradeLvl) return true;
+                                const activeCls = classrooms.find((c) => c.id === activeStudent.classId);
+                                if (
+                                  activeCls?.gradeLevel === gradeLvl &&
+                                  normalizeAcademicYearValue(sc.academicYear) ===
+                                    normalizeAcademicYearValue(school.activeAcademicYear)
+                                ) {
+                                  return true;
+                                }
+                                return false;
+                              });
+                              return matched ? (matched.manualFinalScore ?? matched.finalScore) : undefined;
+                            };
 
-                          const availableScores = [s1, s2, s3, s4, s5, s6].filter((v): v is number => v !== undefined);
-                          const avg = availableScores.length > 0 ? Math.round(availableScores.reduce((a, b) => a + b, 0) / availableScores.length) : '-';
+                            const s1 = getScoreByGradeAndSem('7', 'Ganjil');
+                            const s2 = getScoreByGradeAndSem('7', 'Genap');
+                            const s3 = getScoreByGradeAndSem('8', 'Ganjil');
+                            const s4 = getScoreByGradeAndSem('8', 'Genap');
+                            const s5 = getScoreByGradeAndSem('9', 'Ganjil');
+                            const s6 = getScoreByGradeAndSem('9', 'Genap');
 
-                          return (
-                            <tr key={sub.id} className="hover:bg-slate-50">
-                              <td className="px-2 py-1.5 text-center text-slate-400 border-r border-slate-100">{idx + 1}</td>
-                              <td className="px-3 py-1.5 font-medium text-slate-800 border-r border-slate-100">
-                                <span>{sub.name}</span>
-                                {isElectiveSubject(sub) && (
-                                  <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded text-[9px] font-bold bg-cyan-50 text-cyan-700 border border-cyan-200 print:border-slate-300 print:text-slate-700 print:bg-transparent">
-                                    Pilihan{sub.code ? ` (${sub.code})` : ''}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="px-2 py-1.5 text-center font-bold text-slate-700 border-r border-slate-100">{s1 ?? '-'}</td>
-                              <td className="px-2 py-1.5 text-center font-bold text-slate-700 border-r border-slate-100">{s2 ?? '-'}</td>
-                              <td className="px-2 py-1.5 text-center font-bold text-slate-700 border-r border-slate-100">{s3 ?? '-'}</td>
-                              <td className="px-2 py-1.5 text-center font-bold text-slate-700 border-r border-slate-100">{s4 ?? '-'}</td>
-                              <td className="px-2 py-1.5 text-center font-bold text-slate-700 border-r border-slate-100">{s5 ?? '-'}</td>
-                              <td className="px-2 py-1.5 text-center font-bold text-slate-700 border-r border-slate-100">{s6 ?? '-'}</td>
-                              <td className="px-2 py-1.5 text-center font-black text-blue-700 bg-blue-50/40">{avg}</td>
-                            </tr>
-                          );
-                        })}
+                            const availableScores = [s1, s2, s3, s4, s5, s6].filter((v): v is number => v !== undefined);
+                            const avg = availableScores.length > 0 ? Math.round((availableScores.reduce((a, b) => a + b, 0) / availableScores.length) * 100) / 100 : null;
+                            const transcriptRow = studentTranscript.rows.find((r) => r.subjectId === sub.id);
+                            const rawUsVal = activeStudent.usScores?.[sub.id] ?? transcriptRow?.usScore ?? null;
+                            const finalTranskripVal = transcriptRow?.finalValue ?? avg;
+
+                            return (
+                              <tr key={sub.id} className="hover:bg-slate-50">
+                                <td className="px-2 py-1.5 text-center text-slate-400 border-r border-slate-100">{idx + 1}</td>
+                                <td className="px-3 py-1.5 font-medium text-slate-800 border-r border-slate-100">
+                                  <span>{sub.name}</span>
+                                  {isElectiveSubject(sub) && (
+                                    <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded text-[9px] font-bold bg-cyan-50 text-cyan-700 border border-cyan-200 print:border-slate-300 print:text-slate-700 print:bg-transparent">
+                                      Pilihan{sub.code ? ` (${sub.code})` : ''}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-2 py-1.5 text-center font-bold text-slate-700 border-r border-slate-100">{s1 ?? '-'}</td>
+                                <td className="px-2 py-1.5 text-center font-bold text-slate-700 border-r border-slate-100">{s2 ?? '-'}</td>
+                                <td className="px-2 py-1.5 text-center font-bold text-slate-700 border-r border-slate-100">{s3 ?? '-'}</td>
+                                <td className="px-2 py-1.5 text-center font-bold text-slate-700 border-r border-slate-100">{s4 ?? '-'}</td>
+                                <td className="px-2 py-1.5 text-center font-bold text-slate-700 border-r border-slate-100">{s5 ?? '-'}</td>
+                                <td className="px-2 py-1.5 text-center font-bold text-slate-700 border-r border-slate-100">{s6 ?? '-'}</td>
+                                <td className="px-2 py-1.5 text-center font-bold text-slate-800 border-r border-slate-100 bg-slate-50/70">
+                                  {avg !== null ? formatTranscriptDecimal(avg) : '-'}
+                                </td>
+                                <td className="px-2 py-1.5 text-center font-bold text-amber-800 border-r border-slate-100 bg-amber-50/40">
+                                  {rawUsVal !== null && rawUsVal !== undefined ? formatTranscriptDecimal(rawUsVal) : '-'}
+                                </td>
+                                <td className="px-2 py-1.5 text-center font-black text-blue-700 bg-blue-50/40">
+                                  {finalTranskripVal !== null ? formatTranscriptDecimal(finalTranskripVal) : '-'}
+                                </td>
+                              </tr>
+                            );
+                          });
+                        })()}
                       </tbody>
                     </table>
                   </div>

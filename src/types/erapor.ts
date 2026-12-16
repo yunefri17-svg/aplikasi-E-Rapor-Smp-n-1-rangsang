@@ -111,6 +111,22 @@ export interface SchoolProfile {
   schoolLogo?: string;
   tutwuriLogo?: string;
   autoAcademicYear?: boolean; // If true, automatically advances academic year each year
+  // Pengaturan Persuratan, Transkrip Nilai & Kelulusan (SKL)
+  nisCode?: string; // Nomor Induk Sekolah (e.g. "20103001")
+  accreditation?: string; // Akreditasi Sekolah (e.g. "A")
+  transcriptNumberFormat?: string; // Format Nomor Transkrip Nilai (e.g. "400.3.5.1/SMPN1R/TN/{TAHUN}/{URUT}")
+  sklNumberFormat?: string; // Format Nomor SKL
+  diplomaNumberDefault?: string; // Nomor Ijazah default (kosong = "(Belum Terbit)")
+  graduationDate?: string; // Tanggal Kelulusan resmi (e.g. "2 Juni 2026")
+  transcriptSignPlace?: string; // Tempat TTD Transkrip (e.g. "Tanjungsamak")
+  transcriptHeadmasterName?: string; // Nama Kepala Sekolah pada Transkrip/SKL
+  transcriptHeadmasterNip?: string; // NIP Kepala Sekolah pada Transkrip/SKL
+  transcriptFormulaMode?: 's1_to_s6_only' | 's1_to_s6_plus_us'; // Rumus Nilai Akhir Transkrip & SKL
+  transcriptS16WeightPercent?: number; // Bobot Rata-rata S1-S6 (%)
+  transcriptUsWeightPercent?: number; // Bobot Nilai Ujian Sekolah (US) (%)
+  muatanLokal1Label?: string; // Sub-baris a Muatan Lokal
+  muatanLokal2Label?: string; // Sub-baris b Muatan Lokal
+  muatanLokal3Label?: string; // Sub-baris c Muatan Lokal
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -163,6 +179,11 @@ export interface Student {
   guardianPhone?: string; // Nomor telepon wali
   guardianJob?: string; // Pekerjaan wali
   photoUrl?: string; // Pas foto siswa
+  // Kelulusan, Ijazah & Nilai Ujian Sekolah (US)
+  diplomaNumber?: string; // Nomor Ijazah siswa
+  graduationDate?: string; // Tanggal kelulusan spesifik siswa
+  usScores?: Record<string, number>; // Nilai Ujian Sekolah (US) per subjectId
+  usUpdatedAt?: string;
   updatedAt?: string;
 }
 

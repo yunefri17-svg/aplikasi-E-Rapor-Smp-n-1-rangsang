@@ -55,6 +55,7 @@ export type MenuId =
   | 'rekap-nilai'
   | 'leger-nilai'
   | 'pengolahan-rapor'
+  | 'pengolahan-nilai-us'
   | 'transkrip-nilai'
   | 'kenaikan-kelas'
   | 'cetak-rapor'
@@ -181,6 +182,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       items: [
         { id: 'leger-nilai', label: '16. Leger Nilai', icon: Files, roles: ['admin', 'walikelas', 'kepsek'] },
         { id: 'pengolahan-rapor', label: '17. Pengolahan Rapor', icon: FileCheck, roles: ['admin', 'walikelas', 'kepsek'] },
+        { id: 'pengolahan-nilai-us', label: 'Pengolahan Nilai S1–S6 & US', icon: Calculator, roles: ['admin', 'walikelas', 'kepsek', 'guru'] },
         { id: 'transkrip-nilai', label: 'Transkrip Nilai (6 Sem)', icon: FileSpreadsheet, roles: ['admin', 'walikelas', 'kepsek', 'guru'] },
         { id: 'kenaikan-kelas', label: '18. Kenaikan & Mutasi Siswa', icon: TrendingUp, roles: ['admin', 'walikelas', 'kepsek'] },
         { id: 'cetak-rapor', label: '19. Cetak Rapor (PDF)', icon: Printer, roles: ['admin', 'walikelas', 'kepsek'] }
