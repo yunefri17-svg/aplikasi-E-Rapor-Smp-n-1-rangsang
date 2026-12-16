@@ -10,11 +10,8 @@ import {
   ShieldCheck,
   AlertCircle,
   CheckCircle2,
-  X,
-  ExternalLink,
-  HelpCircle
+  X
 } from 'lucide-react';
-import { TutWuriHandayaniLogo } from '../components/common/TutWuriHandayaniLogo';
 import { SchoolProfile, User } from '../types/erapor';
 import { loginUser, requestPasswordReset } from '../services/authService';
 
@@ -137,121 +134,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
       {/* Main Body Content */}
       <main className="flex-1 flex items-center justify-center p-3 sm:p-6 lg:p-8">
-        <div className="max-w-6xl w-full bg-white rounded-2xl shadow-xl overflow-hidden border border-slate-200 grid grid-cols-1 lg:grid-cols-12 min-h-[560px]">
+        <div className="max-w-5xl w-full bg-white rounded-2xl shadow-xl overflow-hidden border border-slate-200 grid grid-cols-1 lg:grid-cols-12 items-stretch">
           
-          {/* LEFT SECTION: Kemendikbud & School Hero Banner */}
-          <div className="lg:col-span-7 bg-linear-to-br from-blue-600 via-blue-700 to-indigo-800 text-white p-6 sm:p-8 flex flex-col justify-between relative overflow-hidden">
-            {/* Background decorative circles & watermark pattern */}
-            <div className="absolute -right-20 -bottom-20 w-80 h-80 rounded-full bg-white/5 pointer-events-none" />
-            <div className="absolute right-10 top-1/4 w-96 h-96 rounded-full border border-white/10 pointer-events-none" />
-            <div className="absolute -left-10 top-10 w-48 h-48 rounded-full bg-blue-500/20 blur-2xl pointer-events-none" />
-
-            {/* Top Official Kemendikdasmen Institution Header */}
-            <div className="relative z-10 flex items-start space-x-3.5 pb-4 border-b border-blue-500/40">
-              <div className="w-12 h-12 shrink-0 drop-shadow-md">
-                <TutWuriHandayaniLogo className="w-12 h-12 text-white" />
-              </div>
-              <div className="leading-tight">
-                <h2 className="text-sm sm:text-base font-bold tracking-tight text-white drop-shadow-xs">
-                  Direktorat Sekolah Menengah Pertama
-                </h2>
-                <p className="text-[11px] sm:text-xs text-blue-100 font-medium">
-                  Direktorat Jenderal PAUD, Dikdas dan Dikmen
-                </p>
-                <p className="text-[10px] sm:text-[11px] text-blue-200 font-normal">
-                  Kementerian Pendidikan Dasar dan Menengah
-                </p>
-              </div>
-            </div>
-
-            {/* Middle Centerpiece: Badges + Illustration + App Title */}
-            <div className="my-6 relative z-10 flex flex-col items-center text-center space-y-4">
-              {/* Badges */}
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <span className="px-3 py-1 rounded-full bg-white/15 backdrop-blur-xs border border-white/20 text-[10px] sm:text-xs font-bold text-blue-50 tracking-wide uppercase">
-                  #Pendidikan Bermutu Untuk Semua
-                </span>
-                <span className="px-3 py-1 rounded-full bg-amber-400/20 border border-amber-300/40 text-[10px] sm:text-xs font-bold text-amber-200 uppercase">
-                  Sekolah Ramah Anak
-                </span>
-              </div>
-
-              {/* Circular Student Illustration graphic */}
-              <div className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-full p-2 bg-linear-to-b from-white/30 to-white/10 shadow-xl border-2 border-white/40 flex items-center justify-center overflow-hidden my-2">
-                <div className="w-full h-full rounded-full bg-gradient-to-tr from-sky-400 to-blue-200 flex flex-col items-center justify-center p-3 relative overflow-hidden">
-                  {/* Decorative background sun rays */}
-                  <div className="absolute inset-0 bg-white/20 rotate-45 transform pointer-events-none" />
-                  
-                  {/* Stylized SMP Students vector art */}
-                  <div className="relative z-10 flex flex-col items-center">
-                    <div className="flex items-end justify-center -space-x-3 mb-1">
-                      {/* Student 1 (Male) */}
-                      <div className="flex flex-col items-center">
-                        <div className="w-9 h-9 rounded-full bg-amber-100 border-2 border-blue-900 flex items-center justify-center shadow-xs overflow-hidden">
-                          <div className="w-full h-full bg-linear-to-b from-slate-800 to-amber-200" />
-                        </div>
-                        <div className="w-10 h-7 bg-white rounded-t-lg border-t-2 border-blue-900 flex flex-col items-center">
-                          <div className="w-2 h-4 bg-blue-900 rounded-b-xs" />
-                        </div>
-                      </div>
-
-                      {/* Student 2 (Center Student with Open Book) */}
-                      <div className="flex flex-col items-center z-10">
-                        <div className="w-11 h-11 rounded-full bg-amber-100 border-2 border-blue-900 flex items-center justify-center shadow-sm overflow-hidden">
-                          <div className="w-full h-full bg-linear-to-b from-amber-700 to-amber-100" />
-                        </div>
-                        <div className="w-12 h-9 bg-white rounded-t-lg border-t-2 border-blue-900 flex flex-col items-center">
-                          <div className="w-2.5 h-5 bg-blue-900 rounded-b-xs" />
-                        </div>
-                      </div>
-
-                      {/* Student 3 (Female Hijab) */}
-                      <div className="flex flex-col items-center">
-                        <div className="w-9 h-9 rounded-full bg-white border-2 border-blue-900 flex items-center justify-center shadow-xs overflow-hidden">
-                          <div className="w-5 h-5 rounded-full bg-amber-100 mt-1" />
-                        </div>
-                        <div className="w-10 h-7 bg-white rounded-t-lg border-t-2 border-blue-900 flex flex-col items-center">
-                          <div className="w-2 h-4 bg-blue-900 rounded-b-xs" />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Book element */}
-                    <div className="px-3 py-1 rounded-md bg-white border border-blue-800 text-[9px] font-black text-blue-900 shadow-md flex items-center space-x-1 mt-1">
-                      <BookOpen className="w-3 h-3 text-blue-700" />
-                      <span>BUKU LAPORAN BELAJAR</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Title & School Name */}
-              <div className="space-y-1">
-                <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight drop-shadow-sm">
-                  e-Rapor SMP
-                </h1>
-                <p className="text-xs sm:text-sm font-semibold text-blue-100">
-                  Aplikasi Laporan Hasil Belajar Jenjang SMP
-                </p>
-                <div className="inline-block px-3 py-1 rounded-lg bg-blue-900/60 border border-blue-400/30 text-xs font-bold text-amber-300">
-                  Kurikulum Merdeka
-                </div>
-                <div className="text-xs font-bold text-white pt-1">
-                  {school.name} &bull; NPSN {school.npsn}
-                </div>
-                <div className="text-[11px] text-blue-200">
-                  {school.desa}, Kec. {school.kecamatan}, Kab. {school.kabupaten}
-                </div>
-              </div>
-            </div>
-
-            {/* Bottom Official Footer Info */}
-            <div className="relative z-10 pt-4 border-t border-blue-500/40 flex items-center justify-end text-[11px] text-blue-200">
-              <span className="flex items-center space-x-1.5 font-medium">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Terotentikasi Firebase Zero-Trust</span>
-              </span>
-            </div>
+          {/* LEFT SECTION: Kemendikbud Official Hero Banner */}
+          <div className="lg:col-span-7 bg-[#1746a3] flex items-center justify-center relative overflow-hidden select-none border-b lg:border-b-0 lg:border-r border-slate-200">
+            <img
+              src="/assets/aistudio/login_hero.png"
+              alt="e-Rapor SMP - Aplikasi Laporan Hasil Belajar Jenjang SMP"
+              className="w-full h-auto lg:h-full object-contain bg-[#1746a3]"
+              loading="eager"
+            />
           </div>
 
           {/* RIGHT SECTION: Modern Login Card Form */}

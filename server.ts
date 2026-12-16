@@ -14,6 +14,7 @@ async function createServer() {
   app.use(compression());
 
   if (!isProd) {
+    app.use(express.static(path.resolve(__dirname, 'public')));
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'custom',
