@@ -19,7 +19,8 @@ import {
   Search,
   Settings,
   Upload,
-  AlertCircle
+  AlertCircle,
+  X
 } from 'lucide-react';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortStudentsAlphabetically } from '../utils/studentSort';
@@ -37,11 +38,21 @@ import {
   roundToTwoDecimals
 } from '../utils/transcriptHelper';
 import {
-  exportSemester1to6Excel,
+  exportSemesterMatrixExcel,
   exportUsScoresToExcel,
-  parseSemester1to6ExcelFile,
+  parseSemesterMatrixExcelFile,
   parseUsScoresExcelFile
 } from '../services/excelService';
+import { buildDeterministicScoreId } from '../utils/assessmentCalculation';
+
+const SEMESTER_OPTIONS = [
+  { idx: 0, label: 'Semester 1', shortLabel: 'Sm 1', hint: 'Kelas VII • Ganjil' },
+  { idx: 1, label: 'Semester 2', shortLabel: 'Sm 2', hint: 'Kelas VII • Genap' },
+  { idx: 2, label: 'Semester 3', shortLabel: 'Sm 3', hint: 'Kelas VIII • Ganjil' },
+  { idx: 3, label: 'Semester 4', shortLabel: 'Sm 4', hint: 'Kelas VIII • Genap' },
+  { idx: 4, label: 'Semester 5', shortLabel: 'Sm 5', hint: 'Kelas IX • Ganjil' },
+  { idx: 5, label: 'Semester 6', shortLabel: 'Sm 6', hint: 'Kelas IX • Genap' }
+] as const;
 
 interface PengolahanNilaiUsViewProps {
   school: SchoolProfile;
@@ -52,6 +63,7 @@ interface PengolahanNilaiUsViewProps {
   currentUser: User;
   onSaveScores: (newScores: AssessmentScore[]) => void;
   onSaveStudentUsScores: (updates: Array<{ studentId: string; usScores: Record<string, number> }>) => void;
+  onUpdateSchoolSettings?: (updated: Partial<SchoolProfile>) => void;
   onNavigate?: (menuId: string) => void;
 }
 
@@ -63,6 +75,7 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
   scores,
   onSaveScores,
   onSaveStudentUsScores,
+  onUpdateSchoolSettings,
   onNavigate
 }) => {
   const sortedClassrooms = useMemo(() => sortClassrooms(classrooms), [classrooms]);
@@ -90,20 +103,62 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
   const [selectedClassId, setSelectedClassId] = useState<string>(() => {
     return sortedClassrooms[0]?.id || '';
   });
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string>(() => {
-    return officialSubjects[0]?.id || canonicalSubjectList[0]?.subjectId || '';
-  });
+  const [selectedSemesterIdx, setSelectedSemesterIdx] = useState<number>(0);
   const [usSubjectFilter, setUsSubjectFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
 
-  // Editable S1-S6 buffer for [studentId] -> [s1..s6] for currently selected subject
-  const [s16Draft, setS16Draft] = useState<Record<string, (number | null)[]>>({});
+  // Editable S1-S6 matrix buffer: [studentId][semesterIdx 0..5][subjectId] -> number | null
+  const [s16MatrixDraft, setS16MatrixDraft] = useState<
+    Record<string, Record<number, Record<string, number | null>>>
+  >({});
+  // Tracks unsaved edited cells (`${studentId}::${semIdx}::${subjectId}`) so switching semester/class/search preserves edits
+  const dirtyS16Ref = useRef<Set<string>>(new Set());
+  const [dirtyS16Version, setDirtyS16Version] = useState(0);
+
   // Editable US buffer: [studentId] -> { [subjectId]: number | undefined }
   const [usDraft, setUsDraft] = useState<Record<string, Record<string, number | undefined>>>({});
 
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const s16FileInputRef = useRef<HTMLInputElement | null>(null);
   const usFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Inline Pengaturan Rumus Kelulusan
+  const [showFormulaSettings, setShowFormulaSettings] = useState(false);
+  const [formulaModeDraft, setFormulaModeDraft] = useState<'s1_to_s6_only' | 's1_to_s6_plus_us'>(
+    school.transcriptFormulaMode === 's1_to_s6_plus_us' ? 's1_to_s6_plus_us' : 's1_to_s6_only'
+  );
+  const [s16WeightDraft, setS16WeightDraft] = useState<number>(
+    typeof school.transcriptS16WeightPercent === 'number' ? school.transcriptS16WeightPercent : 60
+  );
+
+  useEffect(() => {
+    setFormulaModeDraft(
+      school.transcriptFormulaMode === 's1_to_s6_plus_us' ? 's1_to_s6_plus_us' : 's1_to_s6_only'
+    );
+    setS16WeightDraft(
+      typeof school.transcriptS16WeightPercent === 'number' ? school.transcriptS16WeightPercent : 60
+    );
+  }, [school]);
+
+  const handleSaveFormulaSettings = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateSchoolSettings) return;
+    const cleanS16 = Math.min(100, Math.max(0, Math.round(Number(s16WeightDraft) || 0)));
+    const cleanUs = 100 - cleanS16;
+    onUpdateSchoolSettings({
+      transcriptFormulaMode: formulaModeDraft,
+      transcriptS16WeightPercent: cleanS16,
+      transcriptUsWeightPercent: cleanUs
+    });
+    setShowFormulaSettings(false);
+    setToastMessage({
+      type: 'success',
+      text:
+        formulaModeDraft === 's1_to_s6_only'
+          ? 'Rumus Transkrip & SKL diperbarui: Rata-rata S1–S6 (100%).'
+          : `Rumus Transkrip & SKL diperbarui: Kombinasi S1–S6 (${cleanS16}%) + Nilai US (${cleanUs}%).`
+    });
+  };
 
   // When switching to Tab US for the first time if currently on VII and IX exists, default neatly or stay on user choice
   const handleSwitchTab = (tab: 's1_s6' | 'us') => {
@@ -123,23 +178,14 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
     }
   }, [sortedClassrooms, selectedClassId]);
 
-  useEffect(() => {
-    if (!selectedSubjectId && officialSubjects.length > 0) {
-      setSelectedSubjectId(officialSubjects[0].id);
-    }
-  }, [officialSubjects, selectedSubjectId]);
-
   const selectedClassroom = useMemo(
     () => classrooms.find((c) => c.id === selectedClassId),
     [classrooms, selectedClassId]
   );
 
-  const selectedSubject = useMemo(
-    () =>
-      officialSubjects.find((s) => s.id === selectedSubjectId) ||
-      subjects.find((s) => s.id === selectedSubjectId) ||
-      officialSubjects[0],
-    [officialSubjects, subjects, selectedSubjectId]
+  const activeSemesterOption = useMemo(
+    () => SEMESTER_OPTIONS[selectedSemesterIdx] || SEMESTER_OPTIONS[0],
+    [selectedSemesterIdx]
   );
 
   const classStudents = useMemo(() => {
@@ -157,36 +203,71 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
     );
   }, [students, selectedClassId, search]);
 
-  // Populate S1-S6 draft whenever classStudents, selectedSubjectId, or scores change
+  // Populate S1-S6 matrix draft across all students & 6 semesters, preserving dirty unsaved edits
   useEffect(() => {
-    if (!selectedSubject) return;
-    const nextDraft: Record<string, (number | null)[]> = {};
-    classStudents.forEach((std) => {
-      const stdClass = classrooms.find((c) => c.id === std.classId);
-      const arr: (number | null)[] = [null, null, null, null, null, null];
-      scores
-        .filter(
-          (sc) =>
-            sc.studentId === std.id &&
-            sc.subjectId === selectedSubject.id &&
-            hasEnteredNumericScore(sc)
-        )
-        .forEach((sc) => {
-          const idx = getSemesterIndexForAssessmentScore(
-            sc,
-            classrooms,
-            stdClass,
-            school.activeAcademicYear
-          );
-          const val = sc.manualFinalScore ?? sc.finalScore;
-          if (idx !== null && idx >= 0 && idx < 6 && typeof val === 'number' && Number.isFinite(val)) {
-            arr[idx] = val;
-          }
-        });
-      nextDraft[std.id] = arr;
+    const sortedScores = [...scores].sort((a, b) =>
+      String(a.updatedAt || '').localeCompare(String(b.updatedAt || ''))
+    );
+
+    const subjectIdLookup = new Map<string, string>();
+    canonicalSubjectList.forEach((cSub) => {
+      subjectIdLookup.set(cSub.subjectId, cSub.subjectId);
+      subjectIdLookup.set(cSub.defSubjectId, cSub.subjectId);
     });
-    setS16Draft(nextDraft);
-  }, [classStudents, selectedSubject, scores, classrooms, school.activeAcademicYear]);
+
+    const classLookup = new Map(classrooms.map((c) => [c.id, c]));
+
+    setS16MatrixDraft((prev) => {
+      const next: Record<string, Record<number, Record<string, number | null>>> = {};
+      students.forEach((std) => {
+        const semMap: Record<number, Record<string, number | null>> = {
+          0: {},
+          1: {},
+          2: {},
+          3: {},
+          4: {},
+          5: {}
+        };
+        next[std.id] = semMap;
+      });
+
+      sortedScores.forEach((sc) => {
+        if (!hasEnteredNumericScore(sc)) return;
+        const canonicalSubId = subjectIdLookup.get(sc.subjectId);
+        if (!canonicalSubId || !next[sc.studentId]) return;
+        const std = students.find((s) => s.id === sc.studentId);
+        const stdClass = std ? classLookup.get(std.classId) : undefined;
+        const semIdx = getSemesterIndexForAssessmentScore(
+          sc,
+          classrooms,
+          stdClass,
+          school.activeAcademicYear
+        );
+        const val = sc.manualFinalScore ?? sc.finalScore;
+        if (
+          semIdx !== null &&
+          semIdx >= 0 &&
+          semIdx < 6 &&
+          typeof val === 'number' &&
+          Number.isFinite(val)
+        ) {
+          next[sc.studentId][semIdx][canonicalSubId] = val;
+        }
+      });
+
+      // Overlay unsaved dirty edits so filtering/searching/switching semesters never loses user input
+      dirtyS16Ref.current.forEach((dirtyKey) => {
+        const [stdId, semStr, subId] = dirtyKey.split('::');
+        const semIdx = Number(semStr);
+        if (!next[stdId] || !Number.isInteger(semIdx) || semIdx < 0 || semIdx >= 6) return;
+        if (prev[stdId]?.[semIdx] && subId in prev[stdId][semIdx]) {
+          next[stdId][semIdx][subId] = prev[stdId][semIdx][subId];
+        }
+      });
+
+      return next;
+    });
+  }, [students, canonicalSubjectList, scores, classrooms, school.activeAcademicYear]);
 
   // Populate US draft whenever classStudents change
   useEffect(() => {
@@ -211,18 +292,37 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
 
   const formulaConfig = useMemo(() => resolveTranscriptFormulaConfig(school), [school]);
 
-  // Handlers for S1-S6 Tab
-  const handleS16CellChange = (studentId: string, semIdx: number, raw: string) => {
+  // Handlers for S1-S6 Matrix Tab
+  const handleS16MatrixCellChange = (
+    studentId: string,
+    semIdx: number,
+    subjectId: string,
+    raw: string
+  ) => {
     const cleaned = raw.trim().replace(',', '.');
     const parsed = cleaned === '' ? null : Number(cleaned);
     const val =
       parsed === null || !Number.isFinite(parsed)
         ? null
         : Math.min(100, Math.max(0, roundToTwoDecimals(parsed)));
-    setS16Draft((prev) => {
-      const arr = prev[studentId] ? [...prev[studentId]] : [null, null, null, null, null, null];
-      arr[semIdx] = val;
-      return { ...prev, [studentId]: arr };
+
+    const dirtyKey = `${studentId}::${semIdx}::${subjectId}`;
+    dirtyS16Ref.current.add(dirtyKey);
+    setDirtyS16Version((v) => v + 1);
+
+    setS16MatrixDraft((prev) => {
+      const prevStudent = prev[studentId] || {};
+      const prevSem = prevStudent[semIdx] || {};
+      return {
+        ...prev,
+        [studentId]: {
+          ...prevStudent,
+          [semIdx]: {
+            ...prevSem,
+            [subjectId]: val
+          }
+        }
+      };
     });
   };
 
@@ -243,56 +343,104 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
   };
 
   const handleSaveS16 = () => {
-    if (!selectedSubject) return;
     const toSave: AssessmentScore[] = [];
+    const sortedScores = [...scores].sort((a, b) =>
+      String(a.updatedAt || '').localeCompare(String(b.updatedAt || ''))
+    );
 
-    classStudents.forEach((std) => {
+    students.forEach((std) => {
+      const stdDraft = s16MatrixDraft[std.id];
+      if (!stdDraft) return;
+
       const stdClass = classrooms.find((c) => c.id === std.classId) || selectedClassroom;
       const gradeNum = parseInt(stdClass?.gradeLevel || '7', 10);
       const sectionSuffix = stdClass?.name.split('.')[1];
       const semDefs = getSemesterDefinitionsForGrade(gradeNum);
-      const arr = s16Draft[std.id] || [];
 
-      arr.forEach((scoreVal, sIdx) => {
-        if (scoreVal !== null && scoreVal > 0) {
-          const semDef = semDefs[sIdx];
-          const targetClass =
-            classrooms.find(
-              (c) =>
-                c.gradeLevel === semDef.gradeLevel &&
-                (!sectionSuffix || c.name.endsWith(`.${sectionSuffix}`))
-            ) ||
-            classrooms.find((c) => c.gradeLevel === semDef.gradeLevel) ||
-            stdClass ||
-            classrooms[0];
+      const stdScores = sortedScores.filter((s) => s.studentId === std.id);
 
-          const existing = scores.find(
+      for (let sIdx = 0; sIdx < 6; sIdx++) {
+        const semDraft = stdDraft[sIdx];
+        if (!semDraft) continue;
+        const semDef = semDefs[sIdx];
+
+        const targetClass =
+          classrooms.find(
+            (c) =>
+              c.gradeLevel === semDef.gradeLevel &&
+              (!sectionSuffix || c.name.endsWith(`.${sectionSuffix}`))
+          ) ||
+          classrooms.find((c) => c.gradeLevel === semDef.gradeLevel) ||
+          stdClass ||
+          classrooms[0];
+
+        canonicalSubjectList.forEach((cSub) => {
+          const dirtyKey = `${std.id}::${sIdx}::${cSub.subjectId}`;
+          const isDirty = dirtyS16Ref.current.has(dirtyKey);
+          const draftVal = semDraft[cSub.subjectId] ?? null;
+
+          // Skip untouched clean cells immediately when not modified
+          if (!isDirty && draftVal === null) return;
+
+          const matchingExisting = stdScores.filter(
             (s) =>
-              s.studentId === std.id &&
-              s.subjectId === selectedSubject.id &&
-              s.semester === semDef.semester &&
-              (s.academicYear === semDef.academicYear ||
-                classrooms.find((c) => c.id === s.classId)?.gradeLevel === semDef.gradeLevel)
+              (s.subjectId === cSub.subjectId || s.subjectId === cSub.defSubjectId) &&
+              getSemesterIndexForAssessmentScore(s, classrooms, stdClass, school.activeAcademicYear) === sIdx
           );
+          const existing = matchingExisting[matchingExisting.length - 1];
+          const existingHasValue = existing ? hasEnteredNumericScore(existing) : false;
+          const existingVal =
+            existing && existingHasValue ? (existing.manualFinalScore ?? existing.finalScore ?? null) : null;
 
+          if (draftVal === null) {
+            if (isDirty && existing && existingHasValue) {
+              toSave.push({
+                ...existing,
+                finalScore: 0,
+                manualFinalScore: undefined,
+                sumatifAkhirSemester: 0,
+                hasSasScore: false,
+                chapterScores: {},
+                sumatifMateriScores: {},
+                updatedAt: new Date().toISOString()
+              });
+            }
+            return;
+          }
+
+          if (draftVal === 0 && !isDirty) return;
+
+          // Delta check: skip if persisted numeric score already matches draftVal
+          if (existingVal !== null && Math.abs(existingVal - draftVal) < 0.001) {
+            return;
+          }
+
+          const targetSubjectId = existing?.subjectId || cSub.subjectObj?.id || cSub.subjectId;
+          const targetSubjectName = existing?.subjectName || cSub.subjectObj?.name || cSub.label;
           const predicate =
-            scoreVal >= 90 ? 'A' : scoreVal >= 80 ? 'B' : scoreVal >= 70 ? 'C' : 'D';
+            draftVal >= 90 ? 'A' : draftVal >= 80 ? 'B' : draftVal >= 70 ? 'C' : 'D';
 
           toSave.push({
+            ...(existing || {}),
             id:
               existing?.id ||
-              `sc-${std.id}-${selectedSubject.id}-${semDef.academicYear.replace(/\//g, '-')}-${semDef.semester}`,
+              buildDeterministicScoreId(
+                std.id,
+                targetSubjectId,
+                semDef.academicYear,
+                semDef.semester
+              ),
             studentId: std.id,
             studentName: std.name,
-            subjectId: selectedSubject.id,
-            subjectName: selectedSubject.name,
-            classId: targetClass?.id || std.classId,
-            className: targetClass?.name || stdClass?.name || '-',
-            academicYear: semDef.academicYear,
-            semester: semDef.semester,
-            finalScore: scoreVal,
-            manualFinalScore: scoreVal,
-            sumatifAkhirSemester: scoreVal,
+            subjectId: targetSubjectId,
+            subjectName: targetSubjectName,
+            classId: existing?.classId || targetClass?.id || std.classId,
+            className: existing?.className || targetClass?.name || stdClass?.name || '-',
+            academicYear: existing?.academicYear || semDef.academicYear,
+            semester: existing?.semester || semDef.semester,
+            finalScore: draftVal,
+            manualFinalScore: draftVal,
+            sumatifAkhirSemester: existing?.sumatifAkhirSemester ?? draftVal,
             predicate,
             formatifScores: existing?.formatifScores || {},
             sumatifMateriScores: existing?.sumatifMateriScores || {},
@@ -302,32 +450,42 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
             lowestCompetenceDesc: existing?.lowestCompetenceDesc || '',
             updatedAt: new Date().toISOString()
           });
-        }
-      });
+        });
+      }
     });
 
     if (toSave.length === 0) {
-      showToast('error', 'Belum ada nilai S1–S6 yang diisi untuk disimpan.');
+      showToast(
+        'error',
+        dirtyS16Ref.current.size > 0
+          ? 'Nilai yang diubah sama dengan data yang sudah tersimpan di Buku Induk.'
+          : 'Belum ada perubahan nilai Semester 1–6 yang perlu disimpan.'
+      );
+      dirtyS16Ref.current.clear();
+      setDirtyS16Version((v) => v + 1);
       return;
     }
 
     onSaveScores(toSave);
+    dirtyS16Ref.current.clear();
+    setDirtyS16Version((v) => v + 1);
     showToast(
       'success',
-      `Berhasil menyimpan ${toSave.length} entri nilai Semester 1–6 (${selectedSubject.name}) ke Buku Induk & Transkrip!`
+      `Berhasil menyimpan ${toSave.length} entri perubahan nilai ke Buku Induk & Transkrip Nilai!`
     );
   };
 
   const handleExportS16Excel = () => {
-    if (!selectedSubject) return;
-    exportSemester1to6Excel(
-      classStudents,
-      selectedClassroom,
-      selectedSubject,
+    exportSemesterMatrixExcel({
+      students: classStudents,
+      classroom: selectedClassroom,
+      subjects,
       scores,
       classrooms,
-      school.activeAcademicYear
-    );
+      activeAcademicYear: school.activeAcademicYear,
+      semesterIdx: selectedSemesterIdx,
+      schoolName: school.name
+    });
   };
 
   const handleImportS16Excel = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -335,28 +493,52 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
     e.target.value = '';
     if (!file) return;
     try {
-      const result = await parseSemester1to6ExcelFile(file, classStudents);
-      setS16Draft((prev) => {
+      const result = await parseSemesterMatrixExcelFile(file, classStudents, subjects);
+      const targetSemIdx = selectedSemesterIdx;
+
+      setS16MatrixDraft((prev) => {
         const next = { ...prev };
-        Object.entries(result.updates).forEach(([stdId, arr]) => {
-          const cur = next[stdId] ? [...next[stdId]] : [null, null, null, null, null, null];
-          arr.forEach((val, idx) => {
-            if (val !== null) cur[idx] = val;
+        Object.entries(result.updates).forEach(([stdId, patch]) => {
+          const prevStd = next[stdId] || {};
+          const prevSem = { ...(prevStd[targetSemIdx] || {}) };
+          Object.entries(patch).forEach(([subId, val]) => {
+            prevSem[subId] = val;
+            dirtyS16Ref.current.add(`${stdId}::${targetSemIdx}::${subId}`);
           });
-          next[stdId] = cur;
+          next[stdId] = {
+            ...prevStd,
+            [targetSemIdx]: prevSem
+          };
         });
         return next;
       });
+      setDirtyS16Version((v) => v + 1);
+
       showToast(
         'success',
-        `Impor Excel S1–S6 selesai: ${result.updatedCellCount} nilai untuk ${result.matchedStudentCount} siswa dimuat. Klik "Simpan Nilai S1–S6" untuk menyimpan ke database.${
+        `Impor Excel ${activeSemesterOption.label} selesai: ${result.updatedCellCount} nilai untuk ${result.matchedStudentCount} siswa dimuat. Klik "Simpan Nilai S1–S6 ke Buku Induk" untuk menyimpan.${
           result.errors.length > 0 ? ` (${result.errors.length} catatan dilewati)` : ''
         }`
       );
     } catch (err: any) {
-      showToast('error', err?.message || 'Gagal mengimpor file Excel Nilai S1–S6.');
+      showToast('error', err?.message || 'Gagal mengimpor file Excel Nilai Semester.');
     }
   };
+
+  // Count unsaved cells per semester for indicator badges
+  const unsavedCountBySem = useMemo(() => {
+    const counts = [0, 0, 0, 0, 0, 0];
+    dirtyS16Ref.current.forEach((key) => {
+      const semIdx = Number(key.split('::')[1]);
+      if (semIdx >= 0 && semIdx < 6) counts[semIdx] += 1;
+    });
+    return counts;
+  }, [dirtyS16Version]);
+
+  const totalUnsavedS16 = useMemo(
+    () => unsavedCountBySem.reduce((a, b) => a + b, 0),
+    [unsavedCountBySem]
+  );
 
   // Handlers for Tab US (Ujian Sekolah)
   const handleUsCellChange = (studentId: string, subjectId: string, raw: string) => {
@@ -454,27 +636,163 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           {onNavigate && (
-            <>
-              <button
-                type="button"
-                onClick={() => onNavigate('transkrip-nilai')}
-                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center gap-1.5 transition"
-              >
-                <FileSpreadsheet className="w-4 h-4 text-blue-600" />
-                Pratinjau Transkrip Nilai
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('pengaturan-aplikasi')}
-                className="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-xs flex items-center gap-1.5 transition"
-              >
-                <Settings className="w-4 h-4" />
-                Atur Rumus Kelulusan
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => onNavigate('transkrip-nilai')}
+              className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center gap-1.5 transition"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-blue-600" />
+              Pratinjau Transkrip Nilai
+            </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShowFormulaSettings((prev) => !prev)}
+            className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition border ${
+              showFormulaSettings
+                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-200'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+            Atur Rumus Kelulusan
+          </button>
         </div>
       </div>
+
+      {/* Inline Pengaturan Rumus Kelulusan */}
+      {showFormulaSettings && (
+        <div className="bg-white rounded-2xl p-5 border-2 border-indigo-200 shadow-sm space-y-4 animate-in fade-in duration-150">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Settings className="w-4 h-4 text-indigo-600" />
+                Pengaturan Rumus Nilai Akhir Transkrip Nilai &amp; SKL
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Perubahan rumus langsung memengaruhi pratinjau nilai akhir di tabel ini, Transkrip Nilai, dan SKL.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowFormulaSettings(false)}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <form onSubmit={handleSaveFormulaSettings} className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <label
+                className={`p-3 rounded-xl border-2 cursor-pointer transition flex items-start gap-2.5 ${
+                  formulaModeDraft === 's1_to_s6_only'
+                    ? 'border-blue-600 bg-blue-50/40 shadow-xs'
+                    : 'border-slate-200 bg-white hover:border-blue-300'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="usViewFormulaMode"
+                  checked={formulaModeDraft === 's1_to_s6_only'}
+                  onChange={() => setFormulaModeDraft('s1_to_s6_only')}
+                  className="mt-0.5 text-blue-600"
+                />
+                <div>
+                  <div className="font-bold text-slate-900">(a) Rata-rata Nilai Semester 1 – 6 Saja</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Nilai tiap mapel diambil 100% dari rata-rata rapor Semester 1 s/d 6 (2 desimal).
+                  </div>
+                </div>
+              </label>
+
+              <label
+                className={`p-3 rounded-xl border-2 cursor-pointer transition flex items-start gap-2.5 ${
+                  formulaModeDraft === 's1_to_s6_plus_us'
+                    ? 'border-blue-600 bg-blue-50/40 shadow-xs'
+                    : 'border-slate-200 bg-white hover:border-blue-300'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="usViewFormulaMode"
+                  checked={formulaModeDraft === 's1_to_s6_plus_us'}
+                  onChange={() => setFormulaModeDraft('s1_to_s6_plus_us')}
+                  className="mt-0.5 text-blue-600"
+                />
+                <div>
+                  <div className="font-bold text-slate-900">
+                    (b) Kombinasi Rata-rata S1–S6 + Nilai Ujian Sekolah (US)
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Menggabungkan rata-rata S1–S6 dan nilai Ujian Sekolah (US) sesuai persentase bobot.
+                  </div>
+                </div>
+              </label>
+            </div>
+
+            {formulaModeDraft === 's1_to_s6_plus_us' && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 items-center">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Bobot Rata-rata S1–S6 (%)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={s16WeightDraft}
+                    onChange={(e) =>
+                      setS16WeightDraft(Math.min(100, Math.max(0, parseInt(e.target.value, 10) || 0)))
+                    }
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-center text-blue-800 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Bobot Nilai US (%)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={100 - Math.min(100, Math.max(0, s16WeightDraft))}
+                    onChange={(e) => {
+                      const us = Math.min(100, Math.max(0, parseInt(e.target.value, 10) || 0));
+                      setS16WeightDraft(100 - us);
+                    }}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-center text-amber-800 bg-white"
+                  />
+                </div>
+                <div className="text-[11px] text-slate-600 bg-white p-2.5 rounded-lg border border-slate-200">
+                  <div className="font-bold text-slate-800">Simulasi (S1–6: 82.00 | US: 85.00):</div>
+                  <div className="font-mono font-bold text-blue-700 mt-0.5">
+                    Nilai Akhir ={' '}
+                    {(
+                      (82 * Math.min(100, Math.max(0, s16WeightDraft)) +
+                        85 * (100 - Math.min(100, Math.max(0, s16WeightDraft)))) /
+                      100
+                    ).toFixed(2)}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowFormulaSettings(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-50 transition"
+              >
+                Tutup
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-1.5 shadow-xs transition"
+              >
+                <Save className="w-4 h-4" />
+                Simpan Rumus Kelulusan
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toastMessage && (
@@ -546,58 +864,81 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
       </div>
 
       {/* Toolbar Filters */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex flex-wrap items-center gap-3 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="font-semibold text-slate-600">Kelas / Rombel:</span>
-            <select
-              value={selectedClassId}
-              onChange={(e) => setSelectedClassId(e.target.value)}
-              className="px-3 py-2 rounded-lg border border-slate-300 font-bold bg-white text-slate-800 focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="all">Semua Kelas ({students.length} Siswa)</option>
-              {sortedClassrooms.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span className="font-semibold text-slate-600">Kelas / Rombel:</span>
+              <select
+                value={selectedClassId}
+                onChange={(e) => setSelectedClassId(e.target.value)}
+                className="px-3 py-2 rounded-lg border border-slate-300 font-bold bg-white text-slate-800 focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="all">Semua Kelas ({students.length} Siswa)</option>
+                {sortedClassrooms.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {activeTab === 's1_s6' ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-slate-600 mr-1">Semester:</span>
+                <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Pilih Semester">
+                  {SEMESTER_OPTIONS.map((sem) => {
+                    const isActive = selectedSemesterIdx === sem.idx;
+                    const unsaved = unsavedCountBySem[sem.idx] || 0;
+                    return (
+                      <button
+                        key={sem.idx}
+                        type="button"
+                        onClick={() => setSelectedSemesterIdx(sem.idx)}
+                        title={sem.hint}
+                        className={`px-3 py-1.5 rounded-lg font-bold border transition flex items-center gap-1.5 ${
+                          isActive
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
+                        }`}
+                      >
+                        <span>{sem.label}</span>
+                        {unsaved > 0 && (
+                          <span
+                            className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                              isActive ? 'bg-white text-blue-700' : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {unsaved}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 min-w-[240px]">
+                <span className="font-semibold text-slate-600">Tampilan Mapel US:</span>
+                <select
+                  value={usSubjectFilter}
+                  onChange={(e) => setUsSubjectFilter(e.target.value)}
+                  className="px-3 py-2 rounded-lg border border-slate-300 font-bold bg-white text-slate-800 focus:ring-2 focus:ring-blue-500 flex-1"
+                >
+                  <option value="all">Matriks Seluruh 11 Mapel Transkrip</option>
+                  {canonicalSubjectList.map((cSub) => (
+                    <option key={cSub.subjectId} value={cSub.subjectId}>
+                      {cSub.no}. {cSub.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
+        </div>
 
-          {activeTab === 's1_s6' ? (
-            <div className="flex items-center gap-1.5 min-w-[240px]">
-              <span className="font-semibold text-slate-600">Mata Pelajaran:</span>
-              <select
-                value={selectedSubject?.id || ''}
-                onChange={(e) => setSelectedSubjectId(e.target.value)}
-                className="px-3 py-2 rounded-lg border border-slate-300 font-bold bg-white text-slate-800 focus:ring-2 focus:ring-blue-500 flex-1"
-              >
-                {officialSubjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.code})
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5 min-w-[240px]">
-              <span className="font-semibold text-slate-600">Tampilan Mapel US:</span>
-              <select
-                value={usSubjectFilter}
-                onChange={(e) => setUsSubjectFilter(e.target.value)}
-                className="px-3 py-2 rounded-lg border border-slate-300 font-bold bg-white text-slate-800 focus:ring-2 focus:ring-blue-500 flex-1"
-              >
-                <option value="all">Matriks Seluruh 11 Mapel Transkrip</option>
-                {canonicalSubjectList.map((cSub) => (
-                  <option key={cSub.subjectId} value={cSub.subjectId}>
-                    {cSub.no}. {cSub.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div className="relative min-w-[190px]">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="relative min-w-[220px] sm:w-64">
             <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
             <input
               type="text"
@@ -607,91 +948,108 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
               className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs focus:ring-2 focus:ring-blue-500"
             />
           </div>
-        </div>
 
-        {/* Action Buttons per tab */}
-        <div className="flex flex-wrap items-center gap-2">
-          {activeTab === 's1_s6' ? (
-            <>
-              <input
-                ref={s16FileInputRef}
-                type="file"
-                accept=".xlsx,.xls"
-                onChange={handleImportS16Excel}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={handleExportS16Excel}
-                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold flex items-center gap-1.5 transition"
-              >
-                <Download className="w-3.5 h-3.5 text-blue-600" />
-                Ekspor Excel S1–S6
-              </button>
-              <button
-                type="button"
-                onClick={() => s16FileInputRef.current?.click()}
-                className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold flex items-center gap-1.5 transition"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Impor Excel S1–S6
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveS16}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-xs transition"
-              >
-                <Save className="w-4 h-4" />
-                Simpan Nilai S1–S6 ke Buku Induk
-              </button>
-            </>
-          ) : (
-            <>
-              <input
-                ref={usFileInputRef}
-                type="file"
-                accept=".xlsx,.xls"
-                onChange={handleImportUsExcel}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={handleExportUsExcel}
-                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold flex items-center gap-1.5 transition"
-              >
-                <Download className="w-3.5 h-3.5 text-blue-600" />
-                Ekspor Excel Nilai US
-              </button>
-              <button
-                type="button"
-                onClick={() => usFileInputRef.current?.click()}
-                className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold flex items-center gap-1.5 transition"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Impor Excel Nilai US
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveUsScores}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-xs transition"
-              >
-                <Save className="w-4 h-4" />
-                Simpan Nilai US ke Buku Induk &amp; Transkrip
-              </button>
-            </>
-          )}
+          {/* Action Buttons per tab */}
+          <div className="flex flex-wrap items-center gap-2">
+            {activeTab === 's1_s6' ? (
+              <>
+                <input
+                  ref={s16FileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls"
+                  onChange={handleImportS16Excel}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={handleExportS16Excel}
+                  title={`Ekspor matriks nilai ${activeSemesterOption.label} ke Excel`}
+                  className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold flex items-center gap-1.5 transition"
+                >
+                  <Download className="w-3.5 h-3.5 text-blue-600" />
+                  Ekspor Excel ({activeSemesterOption.shortLabel})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => s16FileInputRef.current?.click()}
+                  title={`Impor matriks nilai ${activeSemesterOption.label} dari Excel`}
+                  className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold flex items-center gap-1.5 transition"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Impor Excel ({activeSemesterOption.shortLabel})
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveS16}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-xs transition"
+                >
+                  <Save className="w-4 h-4" />
+                  Simpan Nilai S1–S6 ke Buku Induk
+                  {totalUnsavedS16 > 0 && (
+                    <span className="ml-1 px-1.5 py-0.5 rounded-full bg-white/20 text-[10px] font-extrabold">
+                      {totalUnsavedS16}
+                    </span>
+                  )}
+                </button>
+              </>
+            ) : (
+              <>
+                <input
+                  ref={usFileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls"
+                  onChange={handleImportUsExcel}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={handleExportUsExcel}
+                  className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold flex items-center gap-1.5 transition"
+                >
+                  <Download className="w-3.5 h-3.5 text-blue-600" />
+                  Ekspor Excel Nilai US
+                </button>
+                <button
+                  type="button"
+                  onClick={() => usFileInputRef.current?.click()}
+                  className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold flex items-center gap-1.5 transition"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Impor Excel Nilai US
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveUsScores}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-xs transition"
+                >
+                  <Save className="w-4 h-4" />
+                  Simpan Nilai US ke Buku Induk &amp; Transkrip
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* TAB 1 CONTENT: S1 - S6 INPUT GRID */}
+      {/* TAB 1 CONTENT: MATRIX ALL 11 SUBJECTS FOR SELECTED SEMESTER */}
       {activeTab === 's1_s6' && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="font-bold text-slate-800">
-              Daftar Nilai Semester 1 – Semester 6 • {selectedSubject?.name || '-'} ({selectedClassroom?.name || 'Semua Kelas'})
+          <div className="px-5 py-3.5 bg-blue-50/60 border-b border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="font-bold text-slate-800 flex flex-wrap items-center gap-2">
+              <span>
+                Input Nilai {activeSemesterOption.label} ({activeSemesterOption.hint}) •{' '}
+                {selectedClassroom?.name || 'Semua Kelas'} • Seluruh 11 Mata Pelajaran Transkrip
+              </span>
             </div>
-            <div className="text-slate-500">
-              Menampilkan <strong>{classStudents.length}</strong> peserta didik
+            <div className="text-slate-600 flex items-center gap-3">
+              {totalUnsavedS16 > 0 && (
+                <span className="text-amber-700 font-bold">
+                  {totalUnsavedS16} sel belum disimpan
+                </span>
+              )}
+              <span>
+                Menampilkan <strong>{classStudents.length}</strong> peserta didik
+              </span>
             </div>
           </div>
 
@@ -699,43 +1057,48 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
             <table className="w-full text-xs text-left border-collapse">
               <thead className="bg-slate-100 text-slate-800 font-extrabold border-b-2 border-slate-300">
                 <tr>
-                  <th className="px-3 py-2.5 text-center w-10 border-r border-slate-200" rowSpan={2}>No</th>
-                  <th className="px-3 py-2.5 border-r border-slate-200 w-32" rowSpan={2}>NIS / NISN</th>
-                  <th className="px-3 py-2.5 border-r border-slate-200 min-w-[200px]" rowSpan={2}>Nama Peserta Didik</th>
-                  <th className="px-2 py-1.5 text-center border-r border-slate-200 bg-slate-50" colSpan={2}>Kelas VII</th>
-                  <th className="px-2 py-1.5 text-center border-r border-slate-200 bg-slate-50" colSpan={2}>Kelas VIII</th>
-                  <th className="px-2 py-1.5 text-center border-r border-slate-200 bg-slate-50" colSpan={2}>Kelas IX</th>
-                  <th className="px-3 py-2.5 text-center w-24 bg-blue-50 text-blue-900" rowSpan={2}>Rerata S1–S6</th>
-                </tr>
-                <tr className="border-t border-slate-200 text-[11px] font-bold text-slate-600 bg-slate-50">
-                  <th className="px-2 py-1.5 text-center border-r border-slate-200 w-20">Sm 1</th>
-                  <th className="px-2 py-1.5 text-center border-r border-slate-200 w-20">Sm 2</th>
-                  <th className="px-2 py-1.5 text-center border-r border-slate-200 w-20">Sm 3</th>
-                  <th className="px-2 py-1.5 text-center border-r border-slate-200 w-20">Sm 4</th>
-                  <th className="px-2 py-1.5 text-center border-r border-slate-200 w-20">Sm 5</th>
-                  <th className="px-2 py-1.5 text-center border-r border-slate-200 w-20">Sm 6</th>
+                  <th className="px-2.5 py-2.5 text-center w-10 border-r border-slate-200">No</th>
+                  <th className="px-3 py-2.5 border-r border-slate-200 w-32">NIS / NISN</th>
+                  <th className="px-3 py-2.5 border-r border-slate-200 min-w-[190px]">
+                    Nama Peserta Didik
+                  </th>
+                  {canonicalSubjectList.map((cSub) => (
+                    <th
+                      key={cSub.subjectId}
+                      className="px-1.5 py-2 text-center border-r border-slate-200 min-w-[74px]"
+                      title={cSub.label}
+                    >
+                      <div className="text-[10px] text-slate-500">#{cSub.no}</div>
+                      <div className="truncate max-w-[78px] mx-auto">{cSub.shortLabel}</div>
+                    </th>
+                  ))}
+                  <th className="px-2.5 py-2.5 text-center bg-blue-50 text-blue-900 min-w-[92px]">
+                    Rerata {activeSemesterOption.shortLabel}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {classStudents.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="px-4 py-10 text-center text-slate-400 italic">
+                    <td colSpan={15} className="px-4 py-10 text-center text-slate-400 italic">
                       Tidak ada peserta didik pada filter kelas / pencarian ini.
                     </td>
                   </tr>
                 ) : (
                   classStudents.map((std, idx) => {
-                    const arr = s16Draft[std.id] || [null, null, null, null, null, null];
-                    const valid = arr.filter((v): v is number => v !== null && v > 0);
-                    const avg =
-                      valid.length > 0
-                        ? roundToTwoDecimals(valid.reduce((a, b) => a + b, 0) / valid.length)
+                    const semDraft = s16MatrixDraft[std.id]?.[selectedSemesterIdx] || {};
+                    const validVals = canonicalSubjectList
+                      .map((cSub) => semDraft[cSub.subjectId])
+                      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+                    const semAvg =
+                      validVals.length > 0
+                        ? roundToTwoDecimals(validVals.reduce((a, b) => a + b, 0) / validVals.length)
                         : null;
                     const clsName = classrooms.find((c) => c.id === std.classId)?.name || '-';
 
                     return (
                       <tr key={std.id} className="hover:bg-slate-50">
-                        <td className="px-3 py-2 text-center text-slate-500 font-semibold border-r border-slate-200">
+                        <td className="px-2.5 py-2 text-center text-slate-500 font-semibold border-r border-slate-200">
                           {idx + 1}
                         </td>
                         <td className="px-3 py-2 font-mono text-[11px] text-slate-600 border-r border-slate-200">
@@ -746,22 +1109,43 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
                           <div className="font-bold text-slate-900">{std.name}</div>
                           <div className="text-[10px] text-slate-500">{clsName}</div>
                         </td>
-                        {arr.map((val, sIdx) => (
-                          <td key={sIdx} className="px-1.5 py-1.5 text-center border-r border-slate-200">
-                            <input
-                              type="number"
-                              min={0}
-                              max={100}
-                              step="0.01"
-                              value={val !== null ? val : ''}
-                              onChange={(e) => handleS16CellChange(std.id, sIdx, e.target.value)}
-                              placeholder="-"
-                              className="w-16 px-1.5 py-1 rounded border border-slate-300 text-center font-mono text-xs bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-                            />
-                          </td>
-                        ))}
-                        <td className="px-3 py-2 text-center font-black text-blue-700 bg-blue-50/40">
-                          {formatTranscriptDecimal(avg)}
+                        {canonicalSubjectList.map((cSub) => {
+                          const val = semDraft[cSub.subjectId];
+                          const isDirty = dirtyS16Ref.current.has(
+                            `${std.id}::${selectedSemesterIdx}::${cSub.subjectId}`
+                          );
+                          return (
+                            <td
+                              key={cSub.subjectId}
+                              className="px-1 py-1.5 text-center border-r border-slate-200"
+                            >
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step="0.01"
+                                value={val !== null && val !== undefined ? val : ''}
+                                onChange={(e) =>
+                                  handleS16MatrixCellChange(
+                                    std.id,
+                                    selectedSemesterIdx,
+                                    cSub.subjectId,
+                                    e.target.value
+                                  )
+                                }
+                                placeholder="-"
+                                title={`${std.name} • ${cSub.label} (${activeSemesterOption.label})`}
+                                className={`w-16 px-1 py-1 rounded border text-center font-mono text-xs focus:border-blue-500 focus:ring-1 focus:ring-blue-500 ${
+                                  isDirty
+                                    ? 'border-amber-400 bg-amber-50/60 text-slate-900 font-bold'
+                                    : 'border-slate-300 bg-white'
+                                }`}
+                              />
+                            </td>
+                          );
+                        })}
+                        <td className="px-2.5 py-2 text-center font-black text-blue-700 bg-blue-50/40">
+                          {formatTranscriptDecimal(semAvg)}
                         </td>
                       </tr>
                     );

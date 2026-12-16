@@ -99,6 +99,15 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
   const [sklNumberFormat, setSklNumberFormat] = useState(
     school.sklNumberFormat || '400.3.5.1/SMPN1R/SKL/{TAHUN}/{URUT}'
   );
+  const [sklDecisionNumber, setSklDecisionNumber] = useState(
+    school.sklDecisionNumber || '421.3/SK/SMPN1-R/VI/2026/088'
+  );
+  const [sklDecisionDate, setSklDecisionDate] = useState(
+    school.sklDecisionDate || school.graduationDate || '2 Juni 2026'
+  );
+  const [averageReportNumberFormat, setAverageReportNumberFormat] = useState(
+    school.averageReportNumberFormat || '1.3/SK/SMPN1-R/VI/{TAHUN}/{URUT}'
+  );
   const [diplomaNumberDefault, setDiplomaNumberDefault] = useState(
     school.diplomaNumberDefault || '(Belum Terbit)'
   );
@@ -128,6 +137,47 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
     typeof school.transcriptS16WeightPercent === 'number' ? school.transcriptS16WeightPercent : 60
   );
   const [transcriptSaveToast, setTranscriptSaveToast] = useState(false);
+
+  useEffect(() => {
+    setAcademicYear(school.activeAcademicYear);
+    setSemester(school.activeSemester);
+    setReportDate(school.reportDate);
+    setReportPlace(school.reportPlace);
+    setAcceptedDateGrade7(school.acceptedDateGrade7 || '16 Juni 2026');
+    setAutoAcademicYear(school.autoAcademicYear ?? true);
+    setNssCode(school.nss || '20.1.09.12.03.001');
+    setNisCode(school.nisCode || '20103001');
+    setAccreditation(school.accreditation || 'A');
+    setSchoolPhone(school.phone || '081266012222');
+    setSchoolEmail(school.email || 'smpn1rangsang.ts@gmail.co.id');
+    setTranscriptNumberFormat(
+      school.transcriptNumberFormat || '400.3.5.1/SMPN1R/TN/{TAHUN}/{URUT}'
+    );
+    setSklNumberFormat(school.sklNumberFormat || '400.3.5.1/SMPN1R/SKL/{TAHUN}/{URUT}');
+    setSklDecisionNumber(school.sklDecisionNumber || '421.3/SK/SMPN1-R/VI/2026/088');
+    setSklDecisionDate(school.sklDecisionDate || school.graduationDate || '2 Juni 2026');
+    setAverageReportNumberFormat(
+      school.averageReportNumberFormat || '1.3/SK/SMPN1-R/VI/{TAHUN}/{URUT}'
+    );
+    setDiplomaNumberDefault(school.diplomaNumberDefault || '(Belum Terbit)');
+    setGraduationDate(school.graduationDate || '2 Juni 2026');
+    setTranscriptSignPlace(school.transcriptSignPlace || 'Tanjungsamak');
+    setTranscriptHeadmasterName(
+      school.transcriptHeadmasterName || school.headmasterName || 'KAMARUDDIN, S.Pd'
+    );
+    setTranscriptHeadmasterNip(
+      school.transcriptHeadmasterNip || school.headmasterNip || '197104241997081001'
+    );
+    setMuatanLokal1Label(school.muatanLokal1Label || 'Budaya Melayu Kab. Kepulauan Meranti');
+    setMuatanLokal2Label(school.muatanLokal2Label || '.....................');
+    setMuatanLokal3Label(school.muatanLokal3Label || '.....................');
+    setTranscriptFormulaMode(
+      school.transcriptFormulaMode === 's1_to_s6_plus_us' ? 's1_to_s6_plus_us' : 's1_to_s6_only'
+    );
+    setTranscriptS16Weight(
+      typeof school.transcriptS16WeightPercent === 'number' ? school.transcriptS16WeightPercent : 60
+    );
+  }, [school]);
 
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreSuccess, setRestoreSuccess] = useState(false);
@@ -312,6 +362,14 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
         transcriptNumberFormat.trim() || '400.3.5.1/SMPN1R/TN/{TAHUN}/{URUT}',
       sklNumberFormat:
         sklNumberFormat.trim() || '400.3.5.1/SMPN1R/SKL/{TAHUN}/{URUT}',
+      sklDecisionNumber:
+        sklDecisionNumber.trim() || '421.3/SK/SMPN1-R/VI/2026/088',
+      sklDecisionDate:
+        sklDecisionDate.trim() || graduationDate.trim() || '2 Juni 2026',
+      averageReportNumberFormat:
+        averageReportNumberFormat
+          .trim()
+          .replace(/^(?:nomor|no\.?)\s*:?\s*/i, '') || '1.3/SK/SMPN1-R/VI/{TAHUN}/{URUT}',
       diplomaNumberDefault: diplomaNumberDefault.trim() || '(Belum Terbit)',
       graduationDate: graduationDate.trim() || '2 Juni 2026',
       transcriptSignPlace: transcriptSignPlace.trim() || 'Tanjungsamak',
@@ -1295,6 +1353,45 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
                 placeholder="400.3.5.1/SMPN1R/SKL/{TAHUN}/{URUT}"
               />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Nomor SK Kelulusan Kepala Sekolah (SKL)
+              </label>
+              <input
+                type="text"
+                value={sklDecisionNumber}
+                onChange={(e) => setSklDecisionNumber(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
+                placeholder="421.3/SK/SMPN1-R/VI/2026/088"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Tanggal SK Kelulusan Kepala Sekolah (SKL)
+              </label>
+              <input
+                type="text"
+                value={sklDecisionDate}
+                onChange={(e) => setSklDecisionDate(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+                placeholder="2 Juni 2026"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block font-semibold text-slate-700 mb-1">
+                Format Nomor Surat Keterangan Nilai Rata-Rata Rapor (5 Semester)
+              </label>
+              <input
+                type="text"
+                value={averageReportNumberFormat}
+                onChange={(e) => setAverageReportNumberFormat(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
+                placeholder="1.3/SK/SMPN1-R/VI/{TAHUN}/{URUT}"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Tulis nomor surat tanpa awalan kata &ldquo;Nomor:&rdquo; agar tidak tercetak ganda.
+              </p>
             </div>
             <div>
               <label className="block font-semibold text-slate-700 mb-1">

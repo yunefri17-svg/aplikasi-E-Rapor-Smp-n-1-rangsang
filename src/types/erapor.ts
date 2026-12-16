@@ -116,6 +116,11 @@ export interface SchoolProfile {
   accreditation?: string; // Akreditasi Sekolah (e.g. "A")
   transcriptNumberFormat?: string; // Format Nomor Transkrip Nilai (e.g. "400.3.5.1/SMPN1R/TN/{TAHUN}/{URUT}")
   sklNumberFormat?: string; // Format Nomor SKL
+  sklDecisionNumber?: string; // Nomor SK Kelulusan Kepala Sekolah pada SKL
+  sklDecisionDate?: string; // Tanggal SK Kelulusan Kepala Sekolah pada SKL
+  averageReportNumberFormat?: string; // Format Nomor Surat Keterangan Nilai Rata-Rata Rapor (5 Semester)
+  averageReportSnpdbYear?: string; // Tahun SNPDB di bawah tabel (e.g. "2027")
+  averageReportDate?: string; // Tanggal terbit Surat Keterangan Nilai Rata-Rata Rapor
   diplomaNumberDefault?: string; // Nomor Ijazah default (kosong = "(Belum Terbit)")
   graduationDate?: string; // Tanggal Kelulusan resmi (e.g. "2 Juni 2026")
   transcriptSignPlace?: string; // Tempat TTD Transkrip (e.g. "Tanjungsamak")

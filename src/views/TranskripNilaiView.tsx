@@ -25,7 +25,9 @@ import {
   Settings,
   FileDown,
   Loader2,
-  Info
+  Info,
+  FileText,
+  X
 } from 'lucide-react';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortStudentsAlphabetically } from '../utils/studentSort';
@@ -62,6 +64,7 @@ interface TranskripNilaiViewProps {
   homeroomNotes: HomeroomNote[];
   currentUser: User;
   onSaveScores?: (newScores: AssessmentScore[]) => void;
+  onUpdateSchoolSettings?: (updated: Partial<SchoolProfile>) => void;
   onNavigate?: (menuId: string) => void;
 }
 
@@ -73,6 +76,7 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
   scores,
   currentUser,
   onSaveScores,
+  onUpdateSchoolSettings,
   onNavigate
 }) => {
   const [search, setSearch] = useState('');
@@ -90,6 +94,99 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingBatchPdf, setIsExportingBatchPdf] = useState(false);
   const [showSourceBreakdown, setShowSourceBreakdown] = useState(false);
+
+  // Inline Pengaturan Transkrip Nilai state
+  const [showTranscriptSettings, setShowTranscriptSettings] = useState(false);
+  const [settingsSaveSuccess, setSettingsSaveSuccess] = useState(false);
+  const [transcriptNumberFormat, setTranscriptNumberFormat] = useState(
+    school.transcriptNumberFormat || '400.3.5.1/SMPN1R/TN/{TAHUN}/{URUT}'
+  );
+  const [diplomaNumberDefault, setDiplomaNumberDefault] = useState(
+    school.diplomaNumberDefault || '(Belum Terbit)'
+  );
+  const [graduationDate, setGraduationDate] = useState(school.graduationDate || '2 Juni 2026');
+  const [transcriptSignPlace, setTranscriptSignPlace] = useState(
+    school.transcriptSignPlace || school.reportPlace || 'Tanjungsamak'
+  );
+  const [transcriptHeadmasterName, setTranscriptHeadmasterName] = useState(
+    school.transcriptHeadmasterName || school.headmasterName || 'KAMARUDDIN, S.Pd'
+  );
+  const [transcriptHeadmasterNip, setTranscriptHeadmasterNip] = useState(
+    school.transcriptHeadmasterNip || school.headmasterNip || '197104241997081001'
+  );
+  const [muatanLokal1Label, setMuatanLokal1Label] = useState(
+    school.muatanLokal1Label || 'Budaya Melayu Kab. Kepulauan Meranti'
+  );
+  const [muatanLokal2Label, setMuatanLokal2Label] = useState(
+    school.muatanLokal2Label || '.....................'
+  );
+  const [muatanLokal3Label, setMuatanLokal3Label] = useState(
+    school.muatanLokal3Label || '.....................'
+  );
+  const [transcriptFormulaMode, setTranscriptFormulaMode] = useState<'s1_to_s6_only' | 's1_to_s6_plus_us'>(
+    school.transcriptFormulaMode === 's1_to_s6_plus_us' ? 's1_to_s6_plus_us' : 's1_to_s6_only'
+  );
+  const [transcriptS16Weight, setTranscriptS16Weight] = useState<number>(
+    typeof school.transcriptS16WeightPercent === 'number' ? school.transcriptS16WeightPercent : 60
+  );
+  const [nssCode, setNssCode] = useState(school.nss || '20.1.09.12.03.001');
+  const [nisCode, setNisCode] = useState(school.nisCode || '20103001');
+  const [accreditation, setAccreditation] = useState(school.accreditation || 'A');
+  const [schoolPhone, setSchoolPhone] = useState(school.phone || '081266012222');
+  const [schoolEmail, setSchoolEmail] = useState(school.email || 'smpn1rangsang.ts@gmail.co.id');
+
+  useEffect(() => {
+    setTranscriptNumberFormat(school.transcriptNumberFormat || '400.3.5.1/SMPN1R/TN/{TAHUN}/{URUT}');
+    setDiplomaNumberDefault(school.diplomaNumberDefault || '(Belum Terbit)');
+    setGraduationDate(school.graduationDate || '2 Juni 2026');
+    setTranscriptSignPlace(school.transcriptSignPlace || school.reportPlace || 'Tanjungsamak');
+    setTranscriptHeadmasterName(school.transcriptHeadmasterName || school.headmasterName || 'KAMARUDDIN, S.Pd');
+    setTranscriptHeadmasterNip(school.transcriptHeadmasterNip || school.headmasterNip || '197104241997081001');
+    setMuatanLokal1Label(school.muatanLokal1Label || 'Budaya Melayu Kab. Kepulauan Meranti');
+    setMuatanLokal2Label(school.muatanLokal2Label || '.....................');
+    setMuatanLokal3Label(school.muatanLokal3Label || '.....................');
+    setTranscriptFormulaMode(
+      school.transcriptFormulaMode === 's1_to_s6_plus_us' ? 's1_to_s6_plus_us' : 's1_to_s6_only'
+    );
+    setTranscriptS16Weight(
+      typeof school.transcriptS16WeightPercent === 'number' ? school.transcriptS16WeightPercent : 60
+    );
+    setNssCode(school.nss || '20.1.09.12.03.001');
+    setNisCode(school.nisCode || '20103001');
+    setAccreditation(school.accreditation || 'A');
+    setSchoolPhone(school.phone || '081266012222');
+    setSchoolEmail(school.email || 'smpn1rangsang.ts@gmail.co.id');
+  }, [school]);
+
+  const handleSaveTranscriptSettings = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateSchoolSettings) return;
+    const cleanS16 = Math.min(100, Math.max(0, Math.round(Number(transcriptS16Weight) || 0)));
+    const cleanUs = 100 - cleanS16;
+    onUpdateSchoolSettings({
+      transcriptNumberFormat:
+        transcriptNumberFormat.trim().replace(/^(?:nomor|no\.?)\s*:?\s*/i, '') ||
+        '400.3.5.1/SMPN1R/TN/{TAHUN}/{URUT}',
+      diplomaNumberDefault: diplomaNumberDefault.trim() || '(Belum Terbit)',
+      graduationDate: graduationDate.trim() || '2 Juni 2026',
+      transcriptSignPlace: transcriptSignPlace.trim() || 'Tanjungsamak',
+      transcriptHeadmasterName: transcriptHeadmasterName.trim() || 'KAMARUDDIN, S.Pd',
+      transcriptHeadmasterNip: transcriptHeadmasterNip.trim() || '197104241997081001',
+      muatanLokal1Label: muatanLokal1Label.trim() || 'Budaya Melayu Kab. Kepulauan Meranti',
+      muatanLokal2Label: muatanLokal2Label.trim() || '.....................',
+      muatanLokal3Label: muatanLokal3Label.trim() || '.....................',
+      transcriptFormulaMode,
+      transcriptS16WeightPercent: cleanS16,
+      transcriptUsWeightPercent: cleanUs,
+      nss: nssCode.trim() || '20.1.09.12.03.001',
+      nisCode: nisCode.trim() || '20103001',
+      accreditation: accreditation.trim() || 'A',
+      phone: schoolPhone.trim() || '081266012222',
+      email: schoolEmail.trim() || 'smpn1rangsang.ts@gmail.co.id'
+    });
+    setSettingsSaveSuccess(true);
+    setTimeout(() => setSettingsSaveSuccess(false), 3000);
+  };
 
   const sortedClassrooms = useMemo(() => sortClassrooms(classrooms), [classrooms]);
   const sortedSubjectsList = useMemo(() => getOfficialTranscriptSubjects(subjects), [subjects]);
@@ -601,27 +698,352 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
           </button>
         </div>
 
-        {onNavigate && (
-          <div className="flex flex-wrap items-center gap-2 pb-1">
-            <button
-              type="button"
-              onClick={() => onNavigate('pengolahan-nilai-us')}
-              className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1.5 transition"
-            >
-              <Calculator className="w-3.5 h-3.5 text-blue-600" />
-              Input Nilai S1–S6 &amp; US
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('pengaturan-aplikasi')}
-              className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1.5 transition"
-            >
-              <Settings className="w-3.5 h-3.5 text-indigo-600" />
-              Pengaturan Rumus &amp; Persuratan
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2 pb-1">
+          {onNavigate && (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigate('pengolahan-nilai-us')}
+                className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1.5 transition"
+              >
+                <Calculator className="w-3.5 h-3.5 text-blue-600" />
+                Input Nilai S1–S6 &amp; US
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('persuratan-kelulusan')}
+                className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1.5 transition"
+              >
+                <FileText className="w-3.5 h-3.5 text-emerald-600" />
+                Persuratan (SKL &amp; Rata-Rata)
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowTranscriptSettings((prev) => !prev)}
+            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition border ${
+              showTranscriptSettings
+                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-200'
+            }`}
+          >
+            <Settings className={`w-3.5 h-3.5 ${showTranscriptSettings ? 'text-white' : 'text-indigo-600'}`} />
+            Pengaturan Transkrip Nilai
+          </button>
+        </div>
       </div>
+
+      {/* Inline Pengaturan Transkrip Nilai */}
+      {showTranscriptSettings && (
+        <div className="bg-white rounded-2xl p-6 border-2 border-indigo-200 shadow-sm space-y-5 print:hidden animate-in fade-in duration-150">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Settings className="w-4 h-4 text-indigo-600" />
+                Pengaturan Transkrip Nilai &amp; Rumus Nilai Akhir
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Atur nomor surat Transkrip Nilai, default nomor ijazah, tanggal kelulusan, tanda tangan, label Muatan Lokal, dan rumus perhitungan langsung di sini.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {settingsSaveSuccess && (
+                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
+                  <Check className="w-3.5 h-3.5" />
+                  Tersimpan!
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowTranscriptSettings(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+                title="Tutup pengaturan"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveTranscriptSettings} className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="md:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Format Nomor Surat Transkrip Nilai
+                </label>
+                <input
+                  type="text"
+                  value={transcriptNumberFormat}
+                  onChange={(e) => setTranscriptNumberFormat(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
+                  placeholder="400.3.5.1/SMPN1R/TN/{TAHUN}/{URUT}"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Placeholder: <code>{'{URUT}'}</code>, <code>{'{TAHUN}'}</code>, <code>{'{NIS}'}</code>, <code>{'{NISN}'}</code>, <code>{'{NPSN}'}</code>
+                </p>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Default Nomor Ijazah
+                </label>
+                <input
+                  type="text"
+                  value={diplomaNumberDefault}
+                  onChange={(e) => setDiplomaNumberDefault(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold"
+                  placeholder="(Belum Terbit)"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Tanggal Kelulusan / Surat
+                </label>
+                <input
+                  type="text"
+                  value={graduationDate}
+                  onChange={(e) => setGraduationDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+                  placeholder="2 Juni 2026"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Tempat Tanda Tangan
+                </label>
+                <input
+                  type="text"
+                  value={transcriptSignPlace}
+                  onChange={(e) => setTranscriptSignPlace(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  placeholder="Tanjungsamak"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Nama Kepala Sekolah
+                </label>
+                <input
+                  type="text"
+                  value={transcriptHeadmasterName}
+                  onChange={(e) => setTranscriptHeadmasterName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold"
+                  placeholder="KAMARUDDIN, S.Pd"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  NIP Kepala Sekolah
+                </label>
+                <input
+                  type="text"
+                  value={transcriptHeadmasterNip}
+                  onChange={(e) => setTranscriptHeadmasterNip(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
+                  placeholder="197104241997081001"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Muatan Lokal (a.)</label>
+                <input
+                  type="text"
+                  value={muatanLokal1Label}
+                  onChange={(e) => setMuatanLokal1Label(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Muatan Lokal (b.)</label>
+                <input
+                  type="text"
+                  value={muatanLokal2Label}
+                  onChange={(e) => setMuatanLokal2Label(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Muatan Lokal (c.)</label>
+                <input
+                  type="text"
+                  value={muatanLokal3Label}
+                  onChange={(e) => setMuatanLokal3Label(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+            </div>
+
+            {/* Identitas Kop Surat */}
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-3 pt-2 border-t border-slate-100">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">NSS (Kop)</label>
+                <input
+                  type="text"
+                  value={nssCode}
+                  onChange={(e) => setNssCode(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">NIS (Kop)</label>
+                <input
+                  type="text"
+                  value={nisCode}
+                  onChange={(e) => setNisCode(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Akreditasi</label>
+                <input
+                  type="text"
+                  value={accreditation}
+                  onChange={(e) => setAccreditation(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Telepon (Kop)</label>
+                <input
+                  type="text"
+                  value={schoolPhone}
+                  onChange={(e) => setSchoolPhone(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
+                />
+              </div>
+              <div className="col-span-2 md:col-span-1">
+                <label className="block font-semibold text-slate-700 mb-1">E-Mail (Kop)</label>
+                <input
+                  type="text"
+                  value={schoolEmail}
+                  onChange={(e) => setSchoolEmail(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
+                />
+              </div>
+            </div>
+
+            {/* Rumus Perhitungan Nilai Akhir Transkrip */}
+            <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 space-y-3">
+              <div className="font-bold text-blue-950 text-xs">
+                Rumus Perhitungan Nilai Akhir Transkrip Nilai
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label
+                  className={`p-3 rounded-xl border-2 cursor-pointer transition flex items-start gap-2.5 ${
+                    transcriptFormulaMode === 's1_to_s6_only'
+                      ? 'border-blue-600 bg-white shadow-xs'
+                      : 'border-slate-200 bg-white/70 hover:border-blue-300'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="inlineTranscriptFormulaMode"
+                    checked={transcriptFormulaMode === 's1_to_s6_only'}
+                    onChange={() => setTranscriptFormulaMode('s1_to_s6_only')}
+                    className="mt-0.5 text-blue-600"
+                  />
+                  <div>
+                    <div className="font-bold text-slate-900">(a) Rata-rata Nilai Semester 1 – 6 Saja</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Nilai tiap mapel diambil 100% dari rata-rata rapor Semester 1 s/d 6 (2 desimal).
+                    </div>
+                  </div>
+                </label>
+
+                <label
+                  className={`p-3 rounded-xl border-2 cursor-pointer transition flex items-start gap-2.5 ${
+                    transcriptFormulaMode === 's1_to_s6_plus_us'
+                      ? 'border-blue-600 bg-white shadow-xs'
+                      : 'border-slate-200 bg-white/70 hover:border-blue-300'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="inlineTranscriptFormulaMode"
+                    checked={transcriptFormulaMode === 's1_to_s6_plus_us'}
+                    onChange={() => setTranscriptFormulaMode('s1_to_s6_plus_us')}
+                    className="mt-0.5 text-blue-600"
+                  />
+                  <div>
+                    <div className="font-bold text-slate-900">
+                      (b) Kombinasi Rata-rata S1–S6 + Nilai Ujian Sekolah (US)
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Menggabungkan rata-rata S1–S6 dan nilai Ujian Sekolah (US) sesuai persentase bobot.
+                    </div>
+                  </div>
+                </label>
+              </div>
+
+              {transcriptFormulaMode === 's1_to_s6_plus_us' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-white border border-blue-200 items-center">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Bobot Rata-rata S1–S6 (%)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={transcriptS16Weight}
+                      onChange={(e) =>
+                        setTranscriptS16Weight(
+                          Math.min(100, Math.max(0, parseInt(e.target.value, 10) || 0))
+                        )
+                      }
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-center text-blue-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Bobot Nilai US (%)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={100 - Math.min(100, Math.max(0, transcriptS16Weight))}
+                      onChange={(e) => {
+                        const us = Math.min(100, Math.max(0, parseInt(e.target.value, 10) || 0));
+                        setTranscriptS16Weight(100 - us);
+                      }}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-bold text-center text-amber-800"
+                    />
+                  </div>
+                  <div className="text-[11px] text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                    <div className="font-bold text-slate-800">Simulasi (S1–6: 82.00 | US: 85.00):</div>
+                    <div className="font-mono font-bold text-blue-700 mt-0.5">
+                      Nilai Akhir ={' '}
+                      {(
+                        (82 * Math.min(100, Math.max(0, transcriptS16Weight)) +
+                          85 * (100 - Math.min(100, Math.max(0, transcriptS16Weight)))) /
+                        100
+                      ).toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowTranscriptSettings(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-50 transition"
+              >
+                Tutup
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-1.5 shadow-xs transition"
+              >
+                <Save className="w-4 h-4" />
+                Simpan Pengaturan Transkrip Nilai
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Selectors Toolbar */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-wrap gap-4 items-center justify-between print:hidden">

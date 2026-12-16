@@ -434,3 +434,85 @@ export const computeStudentTranscript = (params: {
     filledSubjectCount: filledValues.length
   };
 };
+
+/**
+ * Exact subject display labels for Surat Keterangan Lulus (SKL).
+ */
+export const SKL_SUBJECT_LABEL_OVERRIDES: Record<number, string> = {
+  2: 'Pendidikan Pancasila',
+  8: 'Pendidikan Jasmani, Olahraga dan Kesehatan'
+};
+
+export const getSklSubjectLabel = (no: number, defaultLabel: string): string => {
+  return SKL_SUBJECT_LABEL_OVERRIDES[no] || defaultLabel;
+};
+
+/**
+ * Strips any accidental leading "Nomor:" / "Nomor " / "No." prefix so templates render cleanly
+ * as "Nomor: ..." without duplicate "Nomor: Nomor:".
+ */
+export const stripLeadingNomorPrefix = (raw: string): string => {
+  return String(raw || '')
+    .trim()
+    .replace(/^(?:nomor|no\.?)\s*:?\s*/i, '')
+    .trim();
+};
+
+export const formatCorrespondenceDocumentNumber = (
+  template: string | undefined,
+  fallbackTemplate: string,
+  student: Student | undefined,
+  school: SchoolProfile,
+  orderIndex: number = 1
+): string => {
+  const effectiveTemplate = stripLeadingNomorPrefix(template || '') || fallbackTemplate;
+  return stripLeadingNomorPrefix(
+    formatTranscriptDocumentNumber(effectiveTemplate, student, school, orderIndex)
+  );
+};
+
+export const formatStudentClassForSurat = (className?: string): string => {
+  const raw = String(className || '').trim();
+  if (!raw) return '-';
+  return raw.replace(/^kelas\s+/i, '').replace(/\./g, '-').trim() || '-';
+};
+
+export const extractSnpdbYear = (school: SchoolProfile, student?: Student): string => {
+  const explicitYear = String(school.averageReportSnpdbYear || '').trim();
+  if (explicitYear) {
+    const match = explicitYear.match(/\d{4}/);
+    return match ? match[0] : explicitYear;
+  }
+  const avgDateMatch = String(school.averageReportDate || '').match(/\d{4}/);
+  if (avgDateMatch) return avgDateMatch[0];
+  const ayYears = String(school.activeAcademicYear || '').match(/\d{4}/g);
+  if (ayYears && ayYears.length >= 2) {
+    return ayYears[1];
+  }
+  const gradMatch = String(student?.graduationDate || school.graduationDate || '').match(/\d{4}/);
+  if (gradMatch) return gradMatch[0];
+  return ayYears?.[0] || String(new Date().getFullYear());
+};
+
+/**
+ * Computes average report card scores for Semesters I through V (indices 0..4)
+ * from stored student grades across official subjects, rounded to 2 decimal places.
+ */
+export const computeStudentFiveSemesterAverages = (params: {
+  student: Student | undefined;
+  school: SchoolProfile;
+  subjects: Subject[];
+  scores: AssessmentScore[];
+  classrooms: Classroom[];
+}): (number | null)[] => {
+  const comp = computeStudentTranscript(params);
+  return [0, 1, 2, 3, 4].map((semIdx) => {
+    const vals = comp.rows
+      .map((r) => r.semScores[semIdx])
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+    if (vals.length === 0) return null;
+    const sum = vals.reduce((acc, n) => acc + n, 0);
+    return roundToTwoDecimals(sum / vals.length);
+  });
+};
+

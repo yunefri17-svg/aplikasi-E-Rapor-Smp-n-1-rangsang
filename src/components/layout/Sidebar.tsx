@@ -29,6 +29,7 @@ import {
   Layers,
   Upload,
   Scale,
+  FileText,
   X
 } from 'lucide-react';
 import { UserRole } from '../../types/erapor';
@@ -57,6 +58,7 @@ export type MenuId =
   | 'pengolahan-rapor'
   | 'pengolahan-nilai-us'
   | 'transkrip-nilai'
+  | 'persuratan-kelulusan'
   | 'kenaikan-kelas'
   | 'cetak-rapor'
   | 'laporan-sekolah'
@@ -184,6 +186,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { id: 'pengolahan-rapor', label: '17. Pengolahan Rapor', icon: FileCheck, roles: ['admin', 'walikelas', 'kepsek'] },
         { id: 'pengolahan-nilai-us', label: 'Pengolahan Nilai S1–S6 & US', icon: Calculator, roles: ['admin', 'walikelas', 'kepsek', 'guru'] },
         { id: 'transkrip-nilai', label: 'Transkrip Nilai (6 Sem)', icon: FileSpreadsheet, roles: ['admin', 'walikelas', 'kepsek', 'guru'] },
+        { id: 'persuratan-kelulusan', label: 'Persuratan (SKL & Rata-Rata)', icon: FileText, roles: ['admin', 'walikelas', 'kepsek', 'guru'] },
         { id: 'kenaikan-kelas', label: '18. Kenaikan & Mutasi Siswa', icon: TrendingUp, roles: ['admin', 'walikelas', 'kepsek'] },
         { id: 'cetak-rapor', label: '19. Cetak Rapor (PDF)', icon: Printer, roles: ['admin', 'walikelas', 'kepsek'] }
       ]

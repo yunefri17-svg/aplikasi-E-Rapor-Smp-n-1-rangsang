@@ -180,6 +180,7 @@ import { ManajemenTahunAjaranView } from './views/ManajemenTahunAjaranView';
 import { BukuIndukView } from './views/BukuIndukView';
 import { TranskripNilaiView } from './views/TranskripNilaiView';
 import { PengolahanNilaiUsView } from './views/PengolahanNilaiUsView';
+import { PersuratanKelulusanView } from './views/PersuratanKelulusanView';
 import { LoginView } from './views/LoginView';
 import {
   getSavedSessionUserId,
@@ -5304,6 +5305,7 @@ export default function App() {
               currentUser={effectiveUser}
               onSaveScores={handleSaveScores}
               onSaveStudentUsScores={handleSaveStudentUsScores}
+              onUpdateSchoolSettings={handleUpdateSchoolSettings}
               onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
             />
           )}
@@ -5318,6 +5320,19 @@ export default function App() {
               homeroomNotes={db.homeroomNotes}
               currentUser={effectiveUser}
               onSaveScores={handleSaveScores}
+              onUpdateSchoolSettings={handleUpdateSchoolSettings}
+              onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
+            />
+          )}
+
+          {activeMenu === 'persuratan-kelulusan' && (
+            <PersuratanKelulusanView
+              school={db.schoolProfile}
+              students={db.students}
+              classrooms={db.classrooms}
+              subjects={db.subjects}
+              scores={db.scores}
+              onUpdateSchoolSettings={handleUpdateSchoolSettings}
               onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
             />
           )}
