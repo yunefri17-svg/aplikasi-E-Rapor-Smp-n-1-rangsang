@@ -136,6 +136,8 @@ import {
   hasPendingMasterCollection,
   hasQuotaDayRolledOver,
   syncPendingTombstonesAndDeletesDirect,
+  flushPendingLocalChangesDirect,
+  hasPendingLocalSyncChanges,
   resetTombstonesForJsonRestore,
   getJsonRestoredAtMs,
   markRestoredMasterCollectionsPending,
@@ -145,7 +147,8 @@ import {
   mergePreservingLocalRecords,
   getUnsyncedLocalRecords,
   hasRecordContentChanged,
-  filterChangedRecords
+  filterChangedRecords,
+  isRecordModifiedSince
 } from './utils/cloudSyncHelpers';
 
 // Views
@@ -1285,11 +1288,21 @@ export default function App() {
             return cleaned;
           });
 
-          // Auto-push any TP, BAB, Rencana, Formatif, Sumatif, or Nilai created locally while quota was exceeded
-          if (!fetchRes.fromCache && !fetchRes.skippedUpToDate && !conn.writeQuotaExceeded) {
-            pushUnsyncedScoreDeltas(localBeforeMerge, remoteData).catch(() => {});
-          } else if (fetchRes.skippedUpToDate && !conn.writeQuotaExceeded) {
-            syncPendingTombstonesAndDeletesDirect().catch(() => {});
+          // Auto-push ONLY pending local changes (exact dirty IDs / deltas), never untouched docs
+          if (!conn.writeQuotaExceeded) {
+            if (hasPendingLocalSyncChanges()) {
+              await flushPendingLocalChangesDirect(dbRef.current, currentUser || undefined).catch(
+                () => {}
+              );
+            }
+            if (!fetchRes.fromCache && !fetchRes.skippedUpToDate) {
+              pushUnsyncedScoreDeltas(localBeforeMerge, remoteData, {
+                incrementalOperational: fetchRes.incrementalOperational,
+                incrementalSinceIso: fetchRes.incrementalSinceIso
+              }).catch(() => {});
+            } else if (fetchRes.skippedUpToDate) {
+              syncPendingTombstonesAndDeletesDirect().catch(() => {});
+            }
           }
 
           // Attach real-time sync listeners only when reads are active (and not from local cache fallback)
@@ -1299,7 +1312,7 @@ export default function App() {
         } else if (fetchRes.status === 'empty') {
           // Only seed if Firestore is genuinely empty (never on error/offline/quota)
           if (!conn.writeQuotaExceeded) {
-            queueAutoSyncToFirestore(dbRef.current, 3000);
+            syncAllToFirestore(dbRef.current, currentUser || undefined).catch(() => {});
           }
           if (!isReadQuotaExhaustedNow()) {
             startRealtimeSync();
@@ -1318,13 +1331,26 @@ export default function App() {
     };
     window.addEventListener('online', handleOnlineRecovery);
 
-    // Check every 3 minutes if Pacific quota day rolled over (~15:00 WIB) so open browser sessions auto-recover without forcing full 34-collection scans
+    // Check every 3 minutes if Pacific quota day rolled over (~15:00 WIB):
+    // push ONLY locally changed records (pending dirty queue) without full 34-collection reads or writes.
     const rolloverInterval = window.setInterval(() => {
       if (!isMounted) return;
       if (hasQuotaDayRolledOver()) {
         reconnectToCloud()
           .then(() => testFirestoreConnection(false))
-          .then((conn) => {
+          .then(async (conn) => {
+            if (conn.success && !conn.writeQuotaExceeded && hasPendingLocalSyncChanges()) {
+              const res = await flushPendingLocalChangesDirect(
+                dbRef.current,
+                currentUser || undefined
+              ).catch(() => ({ success: false, count: 0 }));
+              if (res.count > 0) {
+                pushAlert(
+                  'success',
+                  `Kuota Cloud harian telah reset (~15.00 WIB). ${res.count} perubahan lokal berhasil disinkronkan ke Cloud.`
+                );
+              }
+            }
             if (conn.success && !isReadQuotaExhaustedNow()) {
               startRealtimeSync();
             }
@@ -1408,10 +1434,16 @@ export default function App() {
 
   const pushUnsyncedScoreDeltas = async (
     localDb: AppDatabase,
-    remoteData: Partial<AppDatabase>
+    remoteData: Partial<AppDatabase>,
+    options?: { incrementalOperational?: boolean; incrementalSinceIso?: string }
   ): Promise<number> => {
     const effectiveClearedAt =
       remoteData.assessmentPolicy?.scoresClearedAt || localDb.assessmentPolicy?.scoresClearedAt;
+    const isIncrementalOp = Boolean(options?.incrementalOperational && options?.incrementalSinceIso);
+    const scopeIncremental = <T extends Record<string, any>>(list: T[]): T[] =>
+      isIncrementalOp
+        ? (list || []).filter((item) => isRecordModifiedSince(item, options?.incrementalSinceIso))
+        : list || [];
 
     const pendingObjectives =
       remoteData.learningObjectives !== undefined
@@ -1423,40 +1455,56 @@ export default function App() {
         : [];
     const pendingChapters =
       remoteData.learningChapters !== undefined
-        ? getUnsyncedLocalRecords(localDb.learningChapters || [], remoteData.learningChapters, {
-            isDeleted: (id) =>
-              isEntityDeleted('summative_chapters', id) || isEntityDeleted('learningChapters', id),
-            scoresClearedAt: effectiveClearedAt
-          })
+        ? getUnsyncedLocalRecords(
+            scopeIncremental(localDb.learningChapters || []),
+            remoteData.learningChapters,
+            {
+              isDeleted: (id) =>
+                isEntityDeleted('summative_chapters', id) || isEntityDeleted('learningChapters', id),
+              scoresClearedAt: effectiveClearedAt
+            }
+          )
         : [];
     const pendingPlans =
       remoteData.summativePlans !== undefined
-        ? getUnsyncedLocalRecords(localDb.summativePlans || [], remoteData.summativePlans, {
-            isDeleted: (id) =>
-              isEntityDeleted('summative_plans', id) || isEntityDeleted('summativePlans', id),
-            scoresClearedAt: effectiveClearedAt
-          })
+        ? getUnsyncedLocalRecords(
+            scopeIncremental(localDb.summativePlans || []),
+            remoteData.summativePlans,
+            {
+              isDeleted: (id) =>
+                isEntityDeleted('summative_plans', id) || isEntityDeleted('summativePlans', id),
+              scoresClearedAt: effectiveClearedAt
+            }
+          )
         : [];
     const pendingScores =
       remoteData.scores !== undefined
-        ? getUnsyncedLocalRecords(localDb.scores, remoteData.scores, {
+        ? getUnsyncedLocalRecords(scopeIncremental(localDb.scores), remoteData.scores, {
             keyFn: scoreKey,
             scoresClearedAt: effectiveClearedAt
           })
         : [];
     const pendingFormatives =
       remoteData.formativeAssessments !== undefined
-        ? getUnsyncedLocalRecords(localDb.formativeAssessments, remoteData.formativeAssessments, {
-            isDeleted: (id) => isEntityDeleted('formative_assessments', id),
-            scoresClearedAt: effectiveClearedAt
-          })
+        ? getUnsyncedLocalRecords(
+            scopeIncremental(localDb.formativeAssessments),
+            remoteData.formativeAssessments,
+            {
+              isDeleted: (id) => isEntityDeleted('formative_assessments', id),
+              scoresClearedAt: effectiveClearedAt
+            }
+          )
         : [];
     const pendingSummatives =
       remoteData.summativeAssessments !== undefined
-        ? getUnsyncedLocalRecords(localDb.summativeAssessments, remoteData.summativeAssessments, {
-            isDeleted: (id) => isEntityDeleted('summative_assessments', id),
-            scoresClearedAt: effectiveClearedAt
-          })
+        ? getUnsyncedLocalRecords(
+            scopeIncremental(localDb.summativeAssessments),
+            remoteData.summativeAssessments,
+            {
+              isDeleted: (id) => isEntityDeleted('summative_assessments', id),
+              scoresClearedAt: effectiveClearedAt
+            }
+          )
         : [];
     const pendingDaily =
       remoteData.dailyAssessments !== undefined
@@ -1467,15 +1515,19 @@ export default function App() {
         : [];
     const pendingAttendance =
       remoteData.attendance !== undefined
-        ? getUnsyncedLocalRecords(localDb.attendance || [], remoteData.attendance, {
+        ? getUnsyncedLocalRecords(scopeIncremental(localDb.attendance || []), remoteData.attendance, {
             scoresClearedAt: effectiveClearedAt
           })
         : [];
     const pendingHomeroomNotes =
       remoteData.homeroomNotes !== undefined
-        ? getUnsyncedLocalRecords(localDb.homeroomNotes || [], remoteData.homeroomNotes, {
-            scoresClearedAt: effectiveClearedAt
-          })
+        ? getUnsyncedLocalRecords(
+            scopeIncremental(localDb.homeroomNotes || []),
+            remoteData.homeroomNotes,
+            {
+              scoresClearedAt: effectiveClearedAt
+            }
+          )
         : [];
     const pendingExtracurriculars =
       remoteData.extracurriculars !== undefined
@@ -1491,7 +1543,7 @@ export default function App() {
     const pendingStudentExtracurriculars =
       remoteData.studentExtracurriculars !== undefined
         ? getUnsyncedLocalRecords(
-            localDb.studentExtracurriculars || [],
+            scopeIncremental(localDb.studentExtracurriculars || []),
             remoteData.studentExtracurriculars,
             {
               isDeleted: (id) => isEntityDeleted('student_extracurriculars', id),
@@ -1533,14 +1585,18 @@ export default function App() {
         : [];
     const pendingKokScores =
       remoteData.kokurikulerScores !== undefined
-        ? getUnsyncedLocalRecords(localDb.kokurikulerScores || [], remoteData.kokurikulerScores, {
-            scoresClearedAt: effectiveClearedAt
-          })
+        ? getUnsyncedLocalRecords(
+            scopeIncremental(localDb.kokurikulerScores || []),
+            remoteData.kokurikulerScores,
+            {
+              scoresClearedAt: effectiveClearedAt
+            }
+          )
         : [];
     const pendingKokDescs =
       remoteData.kokurikulerDescriptions !== undefined
         ? getUnsyncedLocalRecords(
-            localDb.kokurikulerDescriptions || [],
+            scopeIncremental(localDb.kokurikulerDescriptions || []),
             remoteData.kokurikulerDescriptions,
             { scoresClearedAt: effectiveClearedAt }
           )
@@ -1758,12 +1814,15 @@ export default function App() {
       setCloudSyncState((prev) => ({
         ...prev,
         status: 'syncing',
-        message: 'Memeriksa koneksi & memuat data nilai dari Cloud...'
+        message: 'Memeriksa koneksi & menyinkronkan perubahan lokal ke Cloud...'
       }));
-      const conn = await testFirestoreConnection(true);
+      const conn = await testFirestoreConnection(false);
       if (!conn.success && !conn.readAvailable) {
         const cached = await fetchFromFirestoreCacheOnly();
-        if (cached && (cached.scores?.length || cached.formativeAssessments?.length || cached.summativeAssessments?.length)) {
+        if (
+          cached &&
+          (cached.scores?.length || cached.formativeAssessments?.length || cached.summativeAssessments?.length)
+        ) {
           const merged = mergeRemoteDatabaseSafely(dbRef.current, cached);
           dbRef.current = merged;
           setDb(merged);
@@ -1781,10 +1840,84 @@ export default function App() {
         return;
       }
 
-      const fetchRes = await fetchFromFirestoreDetailed(true);
+      // 1. Flush ONLY exact locally changed/deleted items first — zero full reads or untouched writes
+      let seenOpBeforeFlush: string | null = null;
+      let seenMasterBeforeFlush: string | null = null;
+      try {
+        seenOpBeforeFlush = localStorage.getItem('erapor_operational_version_seen_v1');
+        seenMasterBeforeFlush = localStorage.getItem('erapor_master_version_seen_v1');
+      } catch {}
+
+      let flushedCount = 0;
+      if (!conn.writeQuotaExceeded && hasPendingLocalSyncChanges()) {
+        const flushRes = await flushPendingLocalChangesDirect(
+          dbRef.current,
+          currentUser || undefined
+        );
+        flushedCount = flushRes.count || 0;
+      }
+
+      // If no other user changed Cloud remotely before our own flush, align appState timestamps with our own flush
+      let effectiveAppState = conn.appState ? { ...conn.appState } : undefined;
+      if (flushedCount > 0 && effectiveAppState) {
+        try {
+          if (
+            seenOpBeforeFlush &&
+            effectiveAppState.lastUpdated &&
+            seenOpBeforeFlush === String(effectiveAppState.lastUpdated).trim()
+          ) {
+            const newOpVer = localStorage.getItem('erapor_operational_version_seen_v1');
+            if (newOpVer) effectiveAppState.lastUpdated = newOpVer;
+          }
+          if (
+            seenMasterBeforeFlush &&
+            effectiveAppState.masterUpdatedAt &&
+            seenMasterBeforeFlush === String(effectiveAppState.masterUpdatedAt).trim()
+          ) {
+            const newMasterVer = localStorage.getItem('erapor_master_version_seen_v1');
+            if (newMasterVer) effectiveAppState.masterUpdatedAt = newMasterVer;
+          }
+        } catch {}
+      }
+
+      // 2. Pull only incremental/updated Cloud records using local cache + cursor (never force full 34-collection scan)
+      const currentSnapshot = dbRef.current;
+      const hasLocalMasterData =
+        currentSnapshot.students.length > 0 &&
+        currentSnapshot.teachers.length > 0 &&
+        currentSnapshot.classrooms.length > 0 &&
+        currentSnapshot.subjects.length > 0 &&
+        currentSnapshot.users.length > 0 &&
+        (currentSnapshot.teachingAssignments?.length || 0) > 0;
+      const hasLocalOperationalData =
+        isScoresClearedLocally() ||
+        currentSnapshot.scores.length > 0 ||
+        currentSnapshot.formativeAssessments.length > 0 ||
+        currentSnapshot.summativeAssessments.length > 0 ||
+        (currentSnapshot.dailyAssessments?.length || 0) > 0 ||
+        currentSnapshot.learningObjectives.length > 0;
+
+      const fetchRes = await fetchFromFirestoreDetailed(false, {
+        appState: effectiveAppState,
+        hasLocalMasterData,
+        hasLocalOperationalData
+      });
       const currentLocal = dbRef.current;
 
       if (fetchRes.status === 'success' && fetchRes.data) {
+        if (fetchRes.skippedUpToDate) {
+          if (!isReadQuotaExhaustedNow()) {
+            startRealtimeSync();
+          }
+          pushAlert(
+            'success',
+            flushedCount > 0
+              ? `Sinkronisasi hemat kuota berhasil: ${flushedCount} perubahan lokal dikirim ke Cloud & data Cloud sudah selaras.`
+              : `Data sudah selaras dengan Cloud (${currentLocal.scores.length} catatan nilai).`
+          );
+          return;
+        }
+
         const remoteData = fetchRes.data;
         const merged = mergeRemoteDatabaseSafely(currentLocal, remoteData);
         dbRef.current = merged;
@@ -1794,19 +1927,27 @@ export default function App() {
         if (conn.writeQuotaExceeded) {
           pushAlert(
             'success',
-            `Berhasil memuat ${merged.scores.length} data nilai dari Cloud. Simpanan baru tetap aman di browser hingga kuota tulis reset (~15.00 WIB).`
+            `Berhasil memuat pembaruan nilai dari Cloud. Simpanan baru tetap aman di browser hingga kuota tulis reset (~15.00 WIB).`
           );
           return;
         }
 
-        const pushed = await pushUnsyncedScoreDeltas(currentLocal, remoteData);
-        if (!isReadQuotaExhaustedNow()) {
+        const deltaPushed = fetchRes.fromCache
+          ? 0
+          : await pushUnsyncedScoreDeltas(currentLocal, remoteData, {
+              incrementalOperational: fetchRes.incrementalOperational,
+              incrementalSinceIso: fetchRes.incrementalSinceIso
+            });
+        const totalPushed = flushedCount + deltaPushed;
+        if (!fetchRes.fromCache && !isReadQuotaExhaustedNow()) {
           startRealtimeSync();
         }
         pushAlert(
           'success',
-          pushed > 0
-            ? `Sinkronisasi berhasil: data nilai Cloud dimuat (${merged.scores.length} catatan) & ${pushed} perubahan lokal dikirim ke Cloud.`
+          fetchRes.fromCache
+            ? `Data dipulihkan dari cache lokal (${merged.scores.length} catatan nilai).`
+            : totalPushed > 0
+            ? `Sinkronisasi berhasil: ${totalPushed} perubahan lokal dikirim ke Cloud & pembaruan Cloud dimuat.`
             : `Sinkronisasi berhasil: ${merged.scores.length} catatan nilai sudah selaras dengan Cloud.`
         );
       } else if (fetchRes.status === 'empty') {
@@ -1826,8 +1967,30 @@ export default function App() {
           fetchRes.message || 'Sinkronisasi tertunda. Nilai tetap tersimpan aman di browser.'
         );
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Manual sync failed:', err);
+      const browserOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+      setCloudSyncState((prev) =>
+        prev.status === 'syncing'
+          ? {
+              ...prev,
+              status: isQuotaExhaustedNow() ? 'quota_exceeded' : browserOnline ? 'error' : 'offline',
+              isOnline: browserOnline,
+              message: err?.message || 'Sinkronisasi tertunda; data aman di browser.'
+            }
+          : prev
+      );
+      pushAlert('warning', 'Sinkronisasi tertunda. Seluruh data tetap tersimpan aman di browser.');
+    } finally {
+      setCloudSyncState((prev) =>
+        prev.status === 'syncing'
+          ? {
+              ...prev,
+              status: isQuotaExhaustedNow() ? 'quota_exceeded' : navigator.onLine ? 'connected' : 'offline',
+              isOnline: navigator.onLine
+            }
+          : prev
+      );
     }
   };
 
@@ -1860,6 +2023,7 @@ export default function App() {
     removeDeletedEntityId('teachers', stampedTeacher.id);
     markPendingMasterCollection('teachers');
     let classroomsChanged = false;
+    const changedClassroomsForSync: Classroom[] = [];
     updateDbAndSave((prev) => {
       const idx = prev.teachers.findIndex((t) => t.id === stampedTeacher.id);
       let newTeachers = [...prev.teachers];
@@ -1875,11 +2039,15 @@ export default function App() {
         updatedClassrooms = updatedClassrooms.map((c) => {
           if (c.id === stampedTeacher.homeroomClassId) {
             classroomsChanged = true;
-            return { ...c, homeroomTeacherId: stampedTeacher.id, updatedAt: nowIso };
+            const nextCls = { ...c, homeroomTeacherId: stampedTeacher.id, updatedAt: nowIso };
+            changedClassroomsForSync.push(nextCls);
+            return nextCls;
           }
           if (c.homeroomTeacherId === stampedTeacher.id && c.id !== stampedTeacher.homeroomClassId) {
             classroomsChanged = true;
-            return { ...c, homeroomTeacherId: '', updatedAt: nowIso };
+            const nextCls = { ...c, homeroomTeacherId: '', updatedAt: nowIso };
+            changedClassroomsForSync.push(nextCls);
+            return nextCls;
           }
           return c;
         });
@@ -1887,7 +2055,9 @@ export default function App() {
         updatedClassrooms = updatedClassrooms.map((c) => {
           if (c.homeroomTeacherId === stampedTeacher.id) {
             classroomsChanged = true;
-            return { ...c, homeroomTeacherId: '', updatedAt: nowIso };
+            const nextCls = { ...c, homeroomTeacherId: '', updatedAt: nowIso };
+            changedClassroomsForSync.push(nextCls);
+            return nextCls;
           }
           return c;
         });
@@ -1895,8 +2065,13 @@ export default function App() {
 
       return syncUsersWithTeachers({ ...prev, teachers: newTeachers, classrooms: updatedClassrooms });
     }, false, { collection: 'teachers', id: stampedTeacher.id, data: stampedTeacher });
-    if (classroomsChanged) {
+    if (classroomsChanged && changedClassroomsForSync.length > 0) {
       markPendingMasterCollection('classrooms');
+      saveBatchToFirestoreDirect('classrooms', changedClassroomsForSync)
+        .then((res) => {
+          if (res.success) clearPendingMasterCollection('classrooms');
+        })
+        .catch(() => {});
     }
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     logActivity(currentUser, 'Simpan Guru', `Menyimpan data guru: ${stampedTeacher.name}`);
@@ -2471,7 +2646,7 @@ export default function App() {
   const handleSaveScores = (
     newScores: AssessmentScore[],
     notification?: AppNotification,
-    options?: { summativeIdsToDelete?: string[] }
+    options?: { summativeIdsToDelete?: string[]; skipConflictCheck?: boolean }
   ) => {
     const latestDb = dbRef.current;
     const scoreKey = (s: AssessmentScore) =>
@@ -2479,6 +2654,7 @@ export default function App() {
 
     const existingScoreMap = new Map(latestDb.scores.map((s) => [scoreKey(s), s]));
     const baseUpdatedAtById: Record<string, string> = {};
+    let hasOtherEditorOnExisting = false;
 
     const authorizedScores: AssessmentScore[] = [];
     const authorizedKeysForDelete = new Set<string>();
@@ -2548,6 +2724,9 @@ export default function App() {
 
       if (existing?.updatedAt) {
         baseUpdatedAtById[stableId] = existing.updatedAt;
+        if (existing.updatedById && currentUser?.id && existing.updatedById !== currentUser.id) {
+          hasOtherEditorOnExisting = true;
+        }
       }
 
       authorizedScores.push(candidateScore);
@@ -2647,7 +2826,7 @@ export default function App() {
       saveScoresToFirestoreDirect(authorizedScores, effectiveNotification, {
         baseUpdatedAtById,
         currentUserId: currentUser?.id,
-        checkConflicts: true
+        checkConflicts: !options?.skipConflictCheck && authorizedScores.length <= 35 && hasOtherEditorOnExisting
       }).then((res) => {
         setLastSaveStatus(res);
         if (!res.success) {
@@ -3037,9 +3216,19 @@ export default function App() {
     markPendingMasterCollection('users');
     markPendingMasterCollection('classrooms');
     markPendingMasterCollection('teachers');
+    let updatedTeachersForSync: Teacher[] = [];
+    let updatedClassroomsForSync: Classroom[] = [];
     updateDbAndSave((prev) => {
       // 1. Sync assignment in classrooms & teachers
       const synced = syncHomeroomAssignment(prev, teacherId, classId, user.id);
+      updatedTeachersForSync = synced.teachers.filter((t) => {
+        const oldT = prev.teachers.find((pt) => pt.id === t.id);
+        return !oldT || oldT.isHomeroom !== t.isHomeroom || oldT.homeroomClassId !== t.homeroomClassId;
+      });
+      updatedClassroomsForSync = synced.classrooms.filter((c) => {
+        const oldC = prev.classrooms.find((pc) => pc.id === c.id);
+        return !oldC || oldC.homeroomTeacherId !== c.homeroomTeacherId;
+      });
 
       // 2. Upsert user in users table
       const idx = synced.users.findIndex((u) => u.id === user.id);
@@ -3051,6 +3240,20 @@ export default function App() {
       }
       return syncUsersWithTeachers({ ...synced, users: newUsers });
     }, false, { collection: 'users', id: user.id, data: updatedUser });
+    if (updatedTeachersForSync.length > 0) {
+      saveBatchToFirestoreDirect('teachers', updatedTeachersForSync)
+        .then((res) => {
+          if (res.success) clearPendingMasterCollection('teachers');
+        })
+        .catch(() => {});
+    }
+    if (updatedClassroomsForSync.length > 0) {
+      saveBatchToFirestoreDirect('classrooms', updatedClassroomsForSync)
+        .then((res) => {
+          if (res.success) clearPendingMasterCollection('classrooms');
+        })
+        .catch(() => {});
+    }
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
     const cls = db.classrooms.find((c) => c.id === classId);
     logActivity(
@@ -3210,7 +3413,7 @@ export default function App() {
       bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
       pushAlert('success', 'Database lengkap berhasil dipulihkan dari berkas cadangan JSON (termasuk penugasan guru & nilai) dan tersimpan aman di browser.');
       logActivity(currentUser, 'Restore Database', 'Memulihkan database lengkap dari berkas cadangan JSON.');
-      void handleManualSyncToCloud().catch(() => {});
+      void syncAllToFirestore(restored, currentUser || undefined).catch(() => {});
     } catch (e: any) {
       pushAlert('error', `Gagal memulihkan database: ${e.message}`);
     }
@@ -3564,7 +3767,11 @@ export default function App() {
         authContext
       }).allowed
     );
-    const changedItems = filterChangedRecords(allowedItems, db.formativeAssessments);
+    const nowIso = new Date().toISOString();
+    const changedItems = filterChangedRecords(allowedItems, db.formativeAssessments).map((item) => ({
+      ...item,
+      updatedAt: nowIso
+    }));
     if (changedItems.length === 0) return;
 
     updateDbAndSave((prev) => {
@@ -3600,7 +3807,11 @@ export default function App() {
         authContext
       }).allowed
     );
-    const changedItems = filterChangedRecords(allowedItems, db.summativeAssessments);
+    const nowIso = new Date().toISOString();
+    const changedItems = filterChangedRecords(allowedItems, db.summativeAssessments).map((item) => ({
+      ...item,
+      updatedAt: nowIso
+    }));
     if (changedItems.length === 0) return;
 
     updateDbAndSave((prev) => {

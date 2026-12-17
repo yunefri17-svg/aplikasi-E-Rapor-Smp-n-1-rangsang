@@ -507,3 +507,150 @@ export function getOperationalSyncDecision(
   return { skipOperationalFetch: false, reason: 'cache_expired' };
 }
 
+export const OPERATIONAL_CURSOR_OVERLAP_MS = 5 * 60 * 1000; // 5-minute clock-skew overlap buffer
+
+export interface OperationalCursorDecisionInput {
+  forceRead: boolean;
+  skipOperationalFetch: boolean;
+  hasLocalOperationalData: boolean;
+  operationalCursorIso?: string | null;
+  remoteScoresClearedAt?: string | null;
+  seenScoresClearedAt?: string | null;
+}
+
+export interface OperationalCursorDecisionResult {
+  useIncrementalFetch: boolean;
+  sinceIso?: string;
+  previousCursorIso?: string;
+  reason:
+    | 'skip_all'
+    | 'force_read'
+    | 'missing_local_operational'
+    | 'missing_cursor'
+    | 'scores_cleared_changed'
+    | 'incremental_since_cursor';
+}
+
+/**
+ * Decides whether operational collections can be queried incrementally using
+ * `where('updatedAt', '>=', sinceIso)` instead of downloading all ~5k-15k score docs
+ * whenever another teacher saves grades.
+ */
+export function getOperationalCursorDecision(
+  input: OperationalCursorDecisionInput
+): OperationalCursorDecisionResult {
+  const {
+    forceRead,
+    skipOperationalFetch,
+    hasLocalOperationalData,
+    operationalCursorIso,
+    remoteScoresClearedAt,
+    seenScoresClearedAt
+  } = input;
+
+  if (skipOperationalFetch) {
+    return { useIncrementalFetch: false, reason: 'skip_all' };
+  }
+  if (forceRead) {
+    return { useIncrementalFetch: false, reason: 'force_read' };
+  }
+  if (!hasLocalOperationalData) {
+    return { useIncrementalFetch: false, reason: 'missing_local_operational' };
+  }
+
+  const trimmedCursor = operationalCursorIso ? String(operationalCursorIso).trim() : '';
+  const cursorMs = parseTimeMs(trimmedCursor);
+  if (!trimmedCursor || Number.isNaN(cursorMs)) {
+    return { useIncrementalFetch: false, reason: 'missing_cursor' };
+  }
+
+  const remoteCleared = remoteScoresClearedAt ? String(remoteScoresClearedAt).trim() : '';
+  const seenCleared = seenScoresClearedAt ? String(seenScoresClearedAt).trim() : '';
+  if (remoteCleared && remoteCleared !== seenCleared) {
+    return { useIncrementalFetch: false, reason: 'scores_cleared_changed' };
+  }
+
+  const safeMs = Math.max(0, cursorMs - OPERATIONAL_CURSOR_OVERLAP_MS);
+  return {
+    useIncrementalFetch: true,
+    sinceIso: new Date(safeMs).toISOString(),
+    previousCursorIso: trimmedCursor,
+    reason: 'incremental_since_cursor'
+  };
+}
+
+/**
+ * Returns true when a local record was updated on/after `sinceIso` (or lacks a valid timestamp
+ * only when no baseline cursor exists), so incremental delta sync never re-pushes old untouched docs.
+ */
+export function isRecordModifiedSince<T extends Record<string, any>>(
+  item: T | null | undefined,
+  sinceIso?: string | null
+): boolean {
+  if (!item) return false;
+  if (!sinceIso) return true;
+  const sinceMs = parseTimeMs(sinceIso);
+  if (Number.isNaN(sinceMs)) return true;
+  const itemMs = parseTimeMs(item.updatedAt);
+  if (Number.isNaN(itemMs)) return false;
+  return itemMs >= sinceMs;
+}
+
+export type PendingSyncDocsMap = Record<string, string[]>;
+
+/**
+ * Adds exact locally modified document IDs into the pending sync queue map
+ * without duplicating already-queued IDs.
+ */
+export function mergePendingSyncDocs(
+  current: PendingSyncDocsMap,
+  collectionName: string,
+  docIds: string[]
+): PendingSyncDocsMap {
+  if (!collectionName || !Array.isArray(docIds) || docIds.length === 0) {
+    return current;
+  }
+  const cleanIds = docIds.map((id) => String(id || '').trim()).filter(Boolean);
+  if (cleanIds.length === 0) return current;
+
+  const existing = Array.isArray(current[collectionName]) ? current[collectionName] : [];
+  const mergedSet = new Set([...existing.map(String), ...cleanIds]);
+  return {
+    ...current,
+    [collectionName]: Array.from(mergedSet)
+  };
+}
+
+/**
+ * Removes successfully synced document IDs from the pending sync queue map.
+ */
+export function removePendingSyncDocs(
+  current: PendingSyncDocsMap,
+  collectionName: string,
+  docIds?: string[]
+): PendingSyncDocsMap {
+  if (!collectionName || !current[collectionName]) {
+    return current;
+  }
+  const next: PendingSyncDocsMap = { ...current };
+  if (!docIds || docIds.length === 0) {
+    delete next[collectionName];
+    return next;
+  }
+  const clearSet = new Set(docIds.map((id) => String(id || '').trim()).filter(Boolean));
+  const remaining = current[collectionName].filter((id) => !clearSet.has(String(id)));
+  if (remaining.length === 0) {
+    delete next[collectionName];
+  } else {
+    next[collectionName] = remaining;
+  }
+  return next;
+}
+
+export function countPendingSyncDocs(current: PendingSyncDocsMap): number {
+  return Object.values(current || {}).reduce(
+    (sum, ids) => sum + (Array.isArray(ids) ? ids.length : 0),
+    0
+  );
+}
+

@@ -61,7 +61,11 @@ interface PengolahanNilaiUsViewProps {
   subjects: Subject[];
   scores: AssessmentScore[];
   currentUser: User;
-  onSaveScores: (newScores: AssessmentScore[]) => void;
+  onSaveScores: (
+    newScores: AssessmentScore[],
+    notification?: any,
+    options?: { summativeIdsToDelete?: string[]; skipConflictCheck?: boolean }
+  ) => void;
   onSaveStudentUsScores: (updates: Array<{ studentId: string; usScores: Record<string, number> }>) => void;
   onUpdateSchoolSettings?: (updated: Partial<SchoolProfile>) => void;
   onNavigate?: (menuId: string) => void;
@@ -444,9 +448,7 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
             predicate,
             formatifScores: existing?.formatifScores || {},
             sumatifMateriScores: existing?.sumatifMateriScores || {},
-            highestCompetenceDesc:
-              existing?.highestCompetenceDesc ||
-              'Menunjukkan penguasaan kompetensi belajar yang sangat baik.',
+            highestCompetenceDesc: existing?.highestCompetenceDesc || '',
             lowestCompetenceDesc: existing?.lowestCompetenceDesc || '',
             updatedAt: new Date().toISOString()
           });
@@ -466,7 +468,7 @@ export const PengolahanNilaiUsView: React.FC<PengolahanNilaiUsViewProps> = ({
       return;
     }
 
-    onSaveScores(toSave);
+    onSaveScores(toSave, undefined, { skipConflictCheck: true });
     dirtyS16Ref.current.clear();
     setDirtyS16Version((v) => v + 1);
     showToast(
