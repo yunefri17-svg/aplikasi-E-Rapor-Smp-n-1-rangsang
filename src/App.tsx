@@ -1023,11 +1023,14 @@ export default function App() {
 
         if (shouldRefreshNonRealtimeClearedCollections) {
           setTimeout(() => {
-            fetchFromFirestore()
-              .then((remote) => {
-                if (remote) {
+            fetchFromFirestoreDetailed(false, {
+              hasLocalMasterData: true,
+              hasLocalOperationalData: false
+            })
+              .then((res) => {
+                if (res.status === 'success' && res.data) {
                   setDb((curr) => {
-                    const refreshed = mergeRemoteDatabaseSafely(curr, remote);
+                    const refreshed = mergeRemoteDatabaseSafely(curr, res.data!);
                     dbRef.current = refreshed;
                     saveDatabase(refreshed);
                     return refreshed;
@@ -1123,12 +1126,8 @@ export default function App() {
           }
         }
 
-        // If local scores or teaching assignments are still empty, check Cloud connectivity once
-        // without forcing master collection re-reads when all master data is already cached locally
-        const shouldForceRecoverReads =
-          (dbRef.current.scores.length === 0 && !isScoresClearedLocally()) ||
-          (dbRef.current.teachingAssignments?.length || 0) === 0;
-        const conn = await testFirestoreConnection(shouldForceRecoverReads);
+        // Check Cloud connectivity cleanly via a single app_state read without resetting daily quota flags
+        const conn = await testFirestoreConnection(false);
         if (!isMounted) return;
 
         // If network/read-quota prevents server reads, still attempt Firestore IndexedDB cache recovery
@@ -1153,8 +1152,16 @@ export default function App() {
           localBeforeBoot.subjects.length > 0 &&
           localBeforeBoot.users.length > 0 &&
           (localBeforeBoot.teachingAssignments?.length || 0) > 0;
+        let hasSeenOperationalSync = false;
+        try {
+          hasSeenOperationalSync = Boolean(
+            localStorage.getItem('erapor_operational_synced_at_ms_v1') ||
+              localStorage.getItem('erapor_operational_version_seen_v1')
+          );
+        } catch {}
         const hasLocalOperationalData =
           isScoresClearedLocally() ||
+          hasSeenOperationalSync ||
           localBeforeBoot.scores.length > 0 ||
           localBeforeBoot.formativeAssessments.length > 0 ||
           localBeforeBoot.summativeAssessments.length > 0 ||
@@ -1460,11 +1467,16 @@ export default function App() {
 
     const pendingObjectives =
       remoteData.learningObjectives !== undefined
-        ? getUnsyncedLocalRecords(localDb.learningObjectives || [], remoteData.learningObjectives, {
-            isDeleted: (id) =>
-              isEntityDeleted('assessments', id) || isEntityDeleted('learningObjectives', id),
-            preserveLocalOnlyIf: (tp) => Boolean(tp.updatedAt)
-          })
+        ? getUnsyncedLocalRecords(
+            scopeIncremental(localDb.learningObjectives || []),
+            remoteData.learningObjectives,
+            {
+              isDeleted: (id) =>
+                isEntityDeleted('assessments', id) || isEntityDeleted('learningObjectives', id),
+              preserveLocalOnlyIf: (tp) => Boolean(tp.updatedAt),
+              skipUnchangedContent: true
+            }
+          )
         : [];
     const pendingChapters =
       remoteData.learningChapters !== undefined
@@ -1474,7 +1486,8 @@ export default function App() {
             {
               isDeleted: (id) =>
                 isEntityDeleted('summative_chapters', id) || isEntityDeleted('learningChapters', id),
-              scoresClearedAt: effectiveClearedAt
+              scoresClearedAt: effectiveClearedAt,
+              skipUnchangedContent: true
             }
           )
         : [];
@@ -1486,7 +1499,8 @@ export default function App() {
             {
               isDeleted: (id) =>
                 isEntityDeleted('summative_plans', id) || isEntityDeleted('summativePlans', id),
-              scoresClearedAt: effectiveClearedAt
+              scoresClearedAt: effectiveClearedAt,
+              skipUnchangedContent: true
             }
           )
         : [];
@@ -1494,7 +1508,8 @@ export default function App() {
       remoteData.scores !== undefined
         ? getUnsyncedLocalRecords(scopeIncremental(localDb.scores), remoteData.scores, {
             keyFn: scoreKey,
-            scoresClearedAt: effectiveClearedAt
+            scoresClearedAt: effectiveClearedAt,
+            skipUnchangedContent: true
           })
         : [];
     const pendingFormatives =
@@ -1504,7 +1519,8 @@ export default function App() {
             remoteData.formativeAssessments,
             {
               isDeleted: (id) => isEntityDeleted('formative_assessments', id),
-              scoresClearedAt: effectiveClearedAt
+              scoresClearedAt: effectiveClearedAt,
+              skipUnchangedContent: true
             }
           )
         : [];
@@ -1515,7 +1531,8 @@ export default function App() {
             remoteData.summativeAssessments,
             {
               isDeleted: (id) => isEntityDeleted('summative_assessments', id),
-              scoresClearedAt: effectiveClearedAt
+              scoresClearedAt: effectiveClearedAt,
+              skipUnchangedContent: true
             }
           )
         : [];
@@ -1523,13 +1540,15 @@ export default function App() {
       remoteData.dailyAssessments !== undefined
         ? getUnsyncedLocalRecords(localDb.dailyAssessments || [], remoteData.dailyAssessments, {
             isDeleted: (id) => isEntityDeleted('daily_assessments', id),
-            scoresClearedAt: effectiveClearedAt
+            scoresClearedAt: effectiveClearedAt,
+            skipUnchangedContent: true
           })
         : [];
     const pendingAttendance =
       remoteData.attendance !== undefined
         ? getUnsyncedLocalRecords(scopeIncremental(localDb.attendance || []), remoteData.attendance, {
-            scoresClearedAt: effectiveClearedAt
+            scoresClearedAt: effectiveClearedAt,
+            skipUnchangedContent: true
           })
         : [];
     const pendingHomeroomNotes =
@@ -1538,7 +1557,8 @@ export default function App() {
             scopeIncremental(localDb.homeroomNotes || []),
             remoteData.homeroomNotes,
             {
-              scoresClearedAt: effectiveClearedAt
+              scoresClearedAt: effectiveClearedAt,
+              skipUnchangedContent: true
             }
           )
         : [];
@@ -1546,7 +1566,8 @@ export default function App() {
       remoteData.extracurriculars !== undefined
         ? getUnsyncedLocalRecords(localDb.extracurriculars || [], remoteData.extracurriculars, {
             isDeleted: (id) => isEntityDeleted('extracurriculars', id),
-            preserveLocalOnlyIf: (e) => Boolean(e.updatedAt)
+            preserveLocalOnlyIf: (e) => Boolean(e.updatedAt),
+            skipUnchangedContent: true
           })
         : hasPendingMasterCollection('extracurriculars')
         ? (localDb.extracurriculars || []).filter(
@@ -1560,7 +1581,8 @@ export default function App() {
             remoteData.studentExtracurriculars,
             {
               isDeleted: (id) => isEntityDeleted('student_extracurriculars', id),
-              scoresClearedAt: effectiveClearedAt
+              scoresClearedAt: effectiveClearedAt,
+              skipUnchangedContent: true
             }
           )
         : [];
@@ -1569,7 +1591,7 @@ export default function App() {
         ? getUnsyncedLocalRecords(
             localDb.kokurikulerDimensions || [],
             remoteData.kokurikulerDimensions,
-            { preserveLocalOnlyIf: (d) => Boolean(d.updatedAt) }
+            { preserveLocalOnlyIf: (d) => Boolean(d.updatedAt), skipUnchangedContent: true }
           )
         : hasPendingMasterCollection('kokurikuler_dimensions')
         ? (localDb.kokurikulerDimensions || []).filter((d) => d && Boolean(d.updatedAt))
@@ -1577,23 +1599,32 @@ export default function App() {
     const pendingKokThemes =
       remoteData.kokurikulerThemes !== undefined
         ? getUnsyncedLocalRecords(localDb.kokurikulerThemes || [], remoteData.kokurikulerThemes, {
-            preserveLocalOnlyIf: (t) => Boolean(t.updatedAt)
+            preserveLocalOnlyIf: (t) => Boolean(t.updatedAt),
+            skipUnchangedContent: true
           })
         : hasPendingMasterCollection('kokurikuler_themes')
         ? (localDb.kokurikulerThemes || []).filter((t) => t && Boolean(t.updatedAt))
         : [];
     const pendingKokGroups =
       remoteData.kokurikulerGroups !== undefined
-        ? getUnsyncedLocalRecords(localDb.kokurikulerGroups || [], remoteData.kokurikulerGroups, {
-            isDeleted: (id) => isEntityDeleted('kokurikulerGroups', id)
-          })
+        ? getUnsyncedLocalRecords(
+            scopeIncremental(localDb.kokurikulerGroups || []),
+            remoteData.kokurikulerGroups,
+            {
+              isDeleted: (id) => isEntityDeleted('kokurikulerGroups', id),
+              skipUnchangedContent: true
+            }
+          )
         : [];
     const pendingKokActivities =
       remoteData.kokurikulerActivities !== undefined
         ? getUnsyncedLocalRecords(
-            localDb.kokurikulerActivities || [],
+            scopeIncremental(localDb.kokurikulerActivities || []),
             remoteData.kokurikulerActivities,
-            { isDeleted: (id) => isEntityDeleted('kokurikulerActivities', id) }
+            {
+              isDeleted: (id) => isEntityDeleted('kokurikulerActivities', id),
+              skipUnchangedContent: true
+            }
           )
         : [];
     const pendingKokScores =
@@ -1602,7 +1633,8 @@ export default function App() {
             scopeIncremental(localDb.kokurikulerScores || []),
             remoteData.kokurikulerScores,
             {
-              scoresClearedAt: effectiveClearedAt
+              scoresClearedAt: effectiveClearedAt,
+              skipUnchangedContent: true
             }
           )
         : [];
@@ -1611,7 +1643,7 @@ export default function App() {
         ? getUnsyncedLocalRecords(
             scopeIncremental(localDb.kokurikulerDescriptions || []),
             remoteData.kokurikulerDescriptions,
-            { scoresClearedAt: effectiveClearedAt }
+            { scoresClearedAt: effectiveClearedAt, skipUnchangedContent: true }
           )
         : [];
 
@@ -1629,9 +1661,13 @@ export default function App() {
     const remoteSchoolTs = remoteData.schoolProfile?.updatedAt
       ? new Date(remoteData.schoolProfile.updatedAt).getTime()
       : 0;
+    const schoolContentDiffers =
+      remoteData.schoolProfile !== undefined
+        ? hasRecordContentChanged(remoteData.schoolProfile, localDb.schoolProfile)
+        : false;
     if (
       hasPendingMasterCollection('schools') ||
-      (localSchoolTs > 0 && localSchoolTs > remoteSchoolTs)
+      (schoolContentDiffers && localSchoolTs > 0 && localSchoolTs > remoteSchoolTs)
     ) {
       const res = await surgicalSync('schools', 'smpn1rangsang', localDb.schoolProfile);
       if (res.success) {
@@ -1652,7 +1688,8 @@ export default function App() {
           ? getUnsyncedLocalRecords(localList, remoteList, {
               isDeleted: options?.isDeleted || ((id) => isEntityDeleted(collName, id)),
               preserveLocalOnlyIf: (item) =>
-                hasPendingMasterCollection(collName) || Boolean(item?.updatedAt)
+                hasPendingMasterCollection(collName) || Boolean(item?.updatedAt),
+              skipUnchangedContent: true
             })
           : hasPendingMasterCollection(collName)
           ? localList.filter(
@@ -1715,10 +1752,14 @@ export default function App() {
     const remotePolicyTs = remoteData.assessmentPolicy?.updatedAt
       ? new Date(remoteData.assessmentPolicy.updatedAt).getTime()
       : 0;
+    const policyContentDiffers =
+      localDb.assessmentPolicy && remoteData.assessmentPolicy !== undefined
+        ? hasRecordContentChanged(remoteData.assessmentPolicy, localDb.assessmentPolicy)
+        : false;
     if (
       localDb.assessmentPolicy &&
       (hasPendingMasterCollection('assessment_policy') ||
-        (localPolicyTs > 0 && localPolicyTs > remotePolicyTs))
+        (policyContentDiffers && localPolicyTs > 0 && localPolicyTs > remotePolicyTs))
     ) {
       const res = await saveAssessmentPolicyDirect(localDb.assessmentPolicy);
       if (res.success) {
@@ -1902,8 +1943,16 @@ export default function App() {
         currentSnapshot.subjects.length > 0 &&
         currentSnapshot.users.length > 0 &&
         (currentSnapshot.teachingAssignments?.length || 0) > 0;
+      let hasSeenOperationalSync = false;
+      try {
+        hasSeenOperationalSync = Boolean(
+          localStorage.getItem('erapor_operational_synced_at_ms_v1') ||
+            localStorage.getItem('erapor_operational_version_seen_v1')
+        );
+      } catch {}
       const hasLocalOperationalData =
         isScoresClearedLocally() ||
+        hasSeenOperationalSync ||
         currentSnapshot.scores.length > 0 ||
         currentSnapshot.formativeAssessments.length > 0 ||
         currentSnapshot.summativeAssessments.length > 0 ||
@@ -2339,7 +2388,7 @@ export default function App() {
     const enrichedObj: LearningObjective = {
       ...obj,
       teacherId: authRes.resolvedTeacherId || obj.teacherId,
-      updatedAt: obj.updatedAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       updatedBy: currentUser?.name || obj.updatedBy
     };
 
@@ -4415,27 +4464,35 @@ export default function App() {
   };
 
   const handleSaveKKTP = (config: KKTPConfig) => {
+    const stampedConfig: KKTPConfig = {
+      ...config,
+      updatedAt: new Date().toISOString()
+    };
     updateDbAndSave(
       (prev) => {
-        const filtered = (prev.kktpConfigs || []).filter(c => c.tpId !== config.tpId);
-        return { ...prev, kktpConfigs: [...filtered, config] };
+        const filtered = (prev.kktpConfigs || []).filter(c => c.tpId !== stampedConfig.tpId);
+        return { ...prev, kktpConfigs: [...filtered, stampedConfig] };
       },
       false,
-      { collection: 'kktp_configs', id: config.id, data: config }
+      { collection: 'kktp_configs', id: stampedConfig.id, data: stampedConfig }
     );
   };
 
   const handleSaveFinalScoreConfig = (config: SubjectFinalScoreConfig) => {
+    const stampedConfig: SubjectFinalScoreConfig = {
+      ...config,
+      updatedAt: new Date().toISOString()
+    };
     updateDbAndSave(
       (prev) => {
-        const filtered = (prev.finalScoreConfigs || []).filter(c => c.subjectId !== config.subjectId || c.classId !== config.classId);
-        return { ...prev, finalScoreConfigs: [...filtered, config] };
+        const filtered = (prev.finalScoreConfigs || []).filter(c => c.subjectId !== stampedConfig.subjectId || c.classId !== stampedConfig.classId);
+        return { ...prev, finalScoreConfigs: [...filtered, stampedConfig] };
       },
       false,
       {
         collection: 'final_score_configs',
-        id: `${config.subjectId}_${config.classId}`,
-        data: config
+        id: `${stampedConfig.subjectId}_${stampedConfig.classId}`,
+        data: stampedConfig
       }
     );
   };

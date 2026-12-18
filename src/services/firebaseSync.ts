@@ -1981,6 +1981,14 @@ export async function fetchFromFirestoreDetailed(
   const incrementalSinceIso = cursorDecision.useIncrementalFetch ? cursorDecision.sinceIso : undefined;
 
   if (skipMasterFetch && skipSchoolFetch && skipOperationalFetch) {
+    try {
+      const remoteOpVer = options?.appState?.lastUpdated
+        ? String(options.appState.lastUpdated).trim()
+        : '';
+      if (!operationalCursorIso && remoteOpVer && seenOperationalVersion === remoteOpVer) {
+        localStorage.setItem(OPERATIONAL_CURSOR_ISO_KEY, remoteOpVer);
+      }
+    } catch {}
     const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
       status: isWriteQuotaExhausted ? 'quota_exceeded' : 'synced',
@@ -2059,17 +2067,17 @@ export async function fetchFromFirestoreDetailed(
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'extracurriculars'))),
         skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('student_extracurriculars'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'curricula'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'assessments'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('assessments'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'users'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'teaching_assignments'))),
         skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('formative_assessments'))),
         skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('summative_assessments'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kktp_configs'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'final_score_configs'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('kktp_configs'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('final_score_configs'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_dimensions'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_themes'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_groups'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_activities'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_groups'))),
+        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_activities'))),
         skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_scores'))),
         skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_descriptions'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDoc(doc(db, 'application_settings', 'description_bank'))),

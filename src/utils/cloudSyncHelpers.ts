@@ -127,6 +127,7 @@ export interface MergePreservingOptions<T> {
   scoresClearedAt?: string;
   sanitizeId?: (id: string) => string;
   preserveLocalOnlyIf?: (item: T) => boolean;
+  skipUnchangedContent?: boolean;
 }
 
 const defaultSanitizeId = (id: string): string =>
@@ -238,7 +239,7 @@ export function getUnsyncedLocalRecords<T extends Record<string, any>>(
   remoteList: T[] | undefined,
   options: MergePreservingOptions<T> = {}
 ): T[] {
-  const { keyFn, isDeleted, scoresClearedAt, preserveLocalOnlyIf } = options;
+  const { keyFn, isDeleted, scoresClearedAt, preserveLocalOnlyIf, skipUnchangedContent } = options;
   const getKey = (item: T): string => {
     if (keyFn) return keyFn(item);
     return item?.id ? String(item.id) : '';
@@ -272,6 +273,10 @@ export function getUnsyncedLocalRecords<T extends Record<string, any>>(
         return;
       }
       unsynced.push(localItem);
+      return;
+    }
+
+    if (skipUnchangedContent && !hasRecordContentChanged(remoteItem, localItem)) {
       return;
     }
 
@@ -426,8 +431,8 @@ export function getMasterSyncDecision(input: MasterSyncDecisionInput): MasterSyn
   return { skipMasterFetch: false, reason: 'cache_expired' };
 }
 
-export const DEFAULT_OPERATIONAL_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
-export const SHORT_OPERATIONAL_RELOAD_TTL_MS = 2 * 60 * 1000; // 2 minutes fallback when app_state.lastUpdated is absent
+export const DEFAULT_OPERATIONAL_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours when app_state.lastUpdated matches
+export const SHORT_OPERATIONAL_RELOAD_TTL_MS = 15 * 60 * 1000; // 15 minutes fallback when app_state.lastUpdated is absent
 
 export interface OperationalSyncDecisionInput {
   forceRead: boolean;
