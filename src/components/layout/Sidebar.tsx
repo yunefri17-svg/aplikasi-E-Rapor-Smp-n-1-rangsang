@@ -53,7 +53,6 @@ export type MenuId =
   | 'pengolahan-nilai'
   | 'deskripsi-nilai'
   | 'rekap-nilai-mapel'
-  | 'rekap-nilai'
   | 'leger-nilai'
   | 'pengolahan-rapor'
   | 'pengolahan-nilai-us'
@@ -175,8 +174,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { id: 'input-nilai', label: '17. Input Nilai Siswa (Legacy)', icon: FileSpreadsheet, roles: ['admin', 'guru', 'walikelas'] },
         { id: 'pengolahan-nilai', label: '18. Cetak Rekap Nilai Mapel (PDF)', icon: Printer, roles: ['admin', 'guru', 'walikelas'] },
         { id: 'deskripsi-nilai', label: '19. Deskripsi Nilai Otomatis', icon: FileSignature, roles: ['admin', 'guru', 'walikelas'] },
-        { id: 'rekap-nilai-mapel', label: '20. Rekap Nilai Mata Pelajaran', icon: Table, roles: ['admin', 'walikelas', 'kepsek'] },
-        { id: 'rekap-nilai', label: '21. Rekapitulasi Nilai Rapor', icon: Table, roles: ['admin', 'guru', 'walikelas', 'kepsek'] }
+        { id: 'rekap-nilai-mapel', label: '20. Rekap Nilai Mata Pelajaran', icon: Table, roles: ['admin', 'walikelas', 'kepsek'] }
       ]
     },
     {

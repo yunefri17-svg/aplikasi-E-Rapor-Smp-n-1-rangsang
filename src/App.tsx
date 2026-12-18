@@ -168,7 +168,6 @@ import { InputNilaiView } from './views/InputNilaiView';
 import { PengolahanNilaiView } from './views/PengolahanNilaiView';
 import { DeskripsiNilaiView } from './views/DeskripsiNilaiView';
 import { RekapNilaiMapelView } from './views/RekapNilaiMapelView';
-import { RekapitulasiNilaiView } from './views/RekapitulasiNilaiView';
 import { LegerNilaiView } from './views/LegerNilaiView';
 import { PengolahanRaporView } from './views/PengolahanRaporView';
 import { KenaikanKelasView } from './views/KenaikanKelasView';
@@ -221,6 +220,7 @@ export default function App() {
   const [activeMenu, setActiveMenu] = useState<MenuId>(() => {
     try {
       const saved = localStorage.getItem('erapor_active_menu');
+      if (saved === 'rekap-nilai') return 'leger-nilai';
       if (saved) return saved as MenuId;
     } catch {}
     return 'dashboard';
@@ -779,9 +779,14 @@ export default function App() {
         const incomingClearedAtMs = incomingClearedAt ? Date.parse(incomingClearedAt) : NaN;
         const isStaleClearBeforeRestore =
           jsonRestoredAtMs > 0 && !Number.isNaN(incomingClearedAtMs) && incomingClearedAtMs <= jsonRestoredAtMs;
+        let seenClearAt = '';
+        try {
+          seenClearAt = localStorage.getItem('erapor_scores_cleared_at_seen_v1') || '';
+        } catch {}
         const isNewClearEvent = Boolean(
           incomingClearedAt &&
             incomingClearedAt !== prev.assessmentPolicy?.scoresClearedAt &&
+            incomingClearedAt !== seenClearAt &&
             !isStaleClearBeforeRestore
         );
         const effectiveClearedAt = isNewClearEvent ? incomingClearedAt : undefined;
@@ -1007,6 +1012,11 @@ export default function App() {
         let shouldRefreshNonRealtimeClearedCollections = false;
         if (payload.assessmentPolicy) {
           const normalizedPolicy = normalizeAssessmentPolicy(payload.assessmentPolicy);
+          if (incomingClearedAt) {
+            try {
+              localStorage.setItem('erapor_scores_cleared_at_seen_v1', String(incomingClearedAt));
+            } catch {}
+          }
           if (isNewClearEvent) {
             setScoresClearedLocally(true);
             shouldRefreshNonRealtimeClearedCollections = true;
@@ -1145,20 +1155,25 @@ export default function App() {
         }
 
         const localBeforeBoot = dbRef.current;
+        let hasSeenMasterSync = false;
+        let hasSeenOperationalSync = false;
+        try {
+          hasSeenMasterSync = Boolean(
+            localStorage.getItem('erapor_master_synced_at_ms_v1') ||
+              localStorage.getItem('erapor_master_version_seen_v1')
+          );
+          hasSeenOperationalSync = Boolean(
+            localStorage.getItem('erapor_operational_synced_at_ms_v1') ||
+              localStorage.getItem('erapor_operational_version_seen_v1')
+          );
+        } catch {}
         const hasLocalMasterData =
           localBeforeBoot.students.length > 0 &&
           localBeforeBoot.teachers.length > 0 &&
           localBeforeBoot.classrooms.length > 0 &&
           localBeforeBoot.subjects.length > 0 &&
           localBeforeBoot.users.length > 0 &&
-          (localBeforeBoot.teachingAssignments?.length || 0) > 0;
-        let hasSeenOperationalSync = false;
-        try {
-          hasSeenOperationalSync = Boolean(
-            localStorage.getItem('erapor_operational_synced_at_ms_v1') ||
-              localStorage.getItem('erapor_operational_version_seen_v1')
-          );
-        } catch {}
+          ((localBeforeBoot.teachingAssignments?.length || 0) > 0 || hasSeenMasterSync);
         const hasLocalOperationalData =
           isScoresClearedLocally() ||
           hasSeenOperationalSync ||
@@ -1178,89 +1193,83 @@ export default function App() {
         if (fetchRes.status === 'success' && fetchRes.data) {
           const remoteData = fetchRes.data;
 
-          if (!conn.writeQuotaExceeded) {
-            // Background delete of stale tombstoned items still lingering in Firestore
-            (remoteData.teachers || []).forEach((t) => {
-              if (t && t.id && isEntityDeleted('teachers', t.id)) {
-                deleteDocFromFirestore('teachers', t.id).catch(() => {});
+          if (!conn.writeQuotaExceeded && !fetchRes.fromCache && !fetchRes.skippedUpToDate) {
+            // Batch-delete any stale tombstoned docs still lingering in Firestore (1 batch per collection, zero per-doc loops)
+            const cleanupDeletedBatch = (collName: string, ids: string[]) => {
+              if (ids.length > 0) {
+                deleteBatchFromFirestoreDirect(collName, ids).catch(() => {});
               }
-            });
-            (remoteData.students || []).forEach((s) => {
-              if (s && s.id && isEntityDeleted('students', s.id)) {
-                deleteDocFromFirestore('students', s.id).catch(() => {});
-              }
-            });
-            (remoteData.classrooms || []).forEach((c) => {
-              if (c && c.id && isEntityDeleted('classrooms', c.id)) {
-                deleteDocFromFirestore('classrooms', c.id).catch(() => {});
-              }
-            });
-            (remoteData.subjects || []).forEach((sub) => {
-              if (sub && sub.id && isEntityDeleted('subjects', sub.id)) {
-                deleteDocFromFirestore('subjects', sub.id).catch(() => {});
-              }
-            });
-            (remoteData.learningObjectives || []).forEach((tp) => {
-              if (
-                tp &&
-                tp.id &&
-                (isEntityDeleted('assessments', tp.id) || isEntityDeleted('learningObjectives', tp.id))
-              ) {
-                deleteDocFromFirestore('assessments', tp.id).catch(() => {});
-              }
-            });
-            (remoteData.learningChapters || []).forEach((ch) => {
-              if (
-                ch &&
-                ch.id &&
-                (isEntityDeleted('summative_chapters', ch.id) || isEntityDeleted('learningChapters', ch.id))
-              ) {
-                deleteDocFromFirestore('summative_chapters', ch.id).catch(() => {});
-              }
-            });
-            (remoteData.summativePlans || []).forEach((pl) => {
-              if (
-                pl &&
-                pl.id &&
-                (isEntityDeleted('summative_plans', pl.id) || isEntityDeleted('summativePlans', pl.id))
-              ) {
-                deleteDocFromFirestore('summative_plans', pl.id).catch(() => {});
-              }
-            });
-            (remoteData.extracurriculars || []).forEach((ex) => {
-              if (ex && ex.id && isEntityDeleted('extracurriculars', ex.id)) {
-                deleteDocFromFirestore('extracurriculars', ex.id).catch(() => {});
-              }
-            });
-            (remoteData.studentExtracurriculars || []).forEach((se) => {
-              if (se && se.id && isEntityDeleted('student_extracurriculars', se.id)) {
-                deleteDocFromFirestore('student_extracurriculars', se.id).catch(() => {});
-              }
-            });
-            (remoteData.kokurikulerGroups || []).forEach((kg) => {
-              if (kg && kg.id && isEntityDeleted('kokurikulerGroups', kg.id)) {
-                deleteDocFromFirestore('kokurikuler_groups', kg.id).catch(() => {});
-              }
-            });
-            (remoteData.kokurikulerActivities || []).forEach((ka) => {
-              if (ka && ka.id && isEntityDeleted('kokurikulerActivities', ka.id)) {
-                deleteDocFromFirestore('kokurikuler_activities', ka.id).catch(() => {});
-              }
-            });
+            };
+            cleanupDeletedBatch(
+              'teachers',
+              (remoteData.teachers || []).filter((t) => t?.id && isEntityDeleted('teachers', t.id)).map((t) => t.id)
+            );
+            cleanupDeletedBatch(
+              'students',
+              (remoteData.students || []).filter((s) => s?.id && isEntityDeleted('students', s.id)).map((s) => s.id)
+            );
+            cleanupDeletedBatch(
+              'classrooms',
+              (remoteData.classrooms || []).filter((c) => c?.id && isEntityDeleted('classrooms', c.id)).map((c) => c.id)
+            );
+            cleanupDeletedBatch(
+              'subjects',
+              (remoteData.subjects || []).filter((sub) => sub?.id && isEntityDeleted('subjects', sub.id)).map((sub) => sub.id)
+            );
+            cleanupDeletedBatch(
+              'assessments',
+              (remoteData.learningObjectives || [])
+                .filter((tp) => tp?.id && (isEntityDeleted('assessments', tp.id) || isEntityDeleted('learningObjectives', tp.id)))
+                .map((tp) => tp.id)
+            );
+            cleanupDeletedBatch(
+              'summative_chapters',
+              (remoteData.learningChapters || [])
+                .filter((ch) => ch?.id && (isEntityDeleted('summative_chapters', ch.id) || isEntityDeleted('learningChapters', ch.id)))
+                .map((ch) => ch.id)
+            );
+            cleanupDeletedBatch(
+              'summative_plans',
+              (remoteData.summativePlans || [])
+                .filter((pl) => pl?.id && (isEntityDeleted('summative_plans', pl.id) || isEntityDeleted('summativePlans', pl.id)))
+                .map((pl) => pl.id)
+            );
+            cleanupDeletedBatch(
+              'extracurriculars',
+              (remoteData.extracurriculars || []).filter((ex) => ex?.id && isEntityDeleted('extracurriculars', ex.id)).map((ex) => ex.id)
+            );
+            cleanupDeletedBatch(
+              'student_extracurriculars',
+              (remoteData.studentExtracurriculars || [])
+                .filter((se) => se?.id && isEntityDeleted('student_extracurriculars', se.id))
+                .map((se) => se.id)
+            );
+            cleanupDeletedBatch(
+              'kokurikuler_groups',
+              (remoteData.kokurikulerGroups || [])
+                .filter((kg) => kg?.id && isEntityDeleted('kokurikulerGroups', kg.id))
+                .map((kg) => kg.id)
+            );
+            cleanupDeletedBatch(
+              'kokurikuler_activities',
+              (remoteData.kokurikulerActivities || [])
+                .filter((ka) => ka?.id && isEntityDeleted('kokurikulerActivities', ka.id))
+                .map((ka) => ka.id)
+            );
           }
 
-          const localBeforeMerge = dbRef.current;
           setDb((prev) => {
             const cleaned = mergeRemoteDatabaseSafely(prev, remoteData);
 
-            // Remove orphaned users from Firestore so they never reappear on reload
-            if (remoteData.users && !conn.writeQuotaExceeded) {
+            // Remove orphaned users from Firestore in one batch so they never reappear on reload
+            if (remoteData.users && !conn.writeQuotaExceeded && !fetchRes.fromCache) {
               const validUserIds = new Set(cleaned.users.map((u: User) => u.id));
-              remoteData.users.forEach((ru: User) => {
-                if (!validUserIds.has(ru.id)) {
-                  deleteDocFromFirestore('users', ru.id).catch(() => {});
-                }
-              });
+              const orphanedUserIds = remoteData.users
+                .filter((ru: User) => ru?.id && !validUserIds.has(ru.id))
+                .map((ru: User) => ru.id);
+              if (orphanedUserIds.length > 0) {
+                deleteBatchFromFirestoreDirect('users', orphanedUserIds).catch(() => {});
+              }
             }
 
             // Update currentUser if the user account was deleted or refreshed from Cloud
@@ -1276,9 +1285,9 @@ export default function App() {
             saveDatabase(cleaned);
             dbRef.current = cleaned;
 
-            if (!conn.writeQuotaExceeded) {
+            if (!conn.writeQuotaExceeded && !fetchRes.fromCache) {
               // Ensure Koding dan Kecerdasan Artifisial subject is persisted in Firestore once if not yet present
-              if (remoteData.subjects !== undefined) {
+              if (remoteData.subjects && remoteData.subjects.length > 0) {
                 const remoteHasCoding = remoteData.subjects.some((sub) => isCodingSubject(sub));
                 if (!remoteHasCoding && !isEntityDeleted('subjects', CODING_SUBJECT_ID)) {
                   const codingSubject = cleaned.subjects.find((sub) => sub.id === CODING_SUBJECT_ID);
@@ -1288,8 +1297,8 @@ export default function App() {
                 }
               }
 
-              // Ensure Arif Putra Riau administrator account is persisted in Firestore if not yet present
-              if (remoteData.users !== undefined) {
+              // Ensure Arif Putra Riau administrator account is persisted in Firestore once if not yet present
+              if (remoteData.users && remoteData.users.length > 0) {
                 const remoteHasArifAdmin = remoteData.users.some(
                   (u) =>
                     u &&
@@ -1308,19 +1317,14 @@ export default function App() {
             return cleaned;
           });
 
-          // Auto-push ONLY pending local changes (exact dirty IDs / deltas), never untouched docs
+          // On idle boot, push ONLY explicitly queued local edits (exact dirty doc IDs / pending deletes),
+          // NEVER perform speculative bulk diff writes across untouched collections.
           if (!conn.writeQuotaExceeded) {
             if (hasPendingLocalSyncChanges()) {
               await flushPendingLocalChangesDirect(dbRef.current, currentUser || undefined).catch(
                 () => {}
               );
-            }
-            if (!fetchRes.fromCache && !fetchRes.skippedUpToDate) {
-              pushUnsyncedScoreDeltas(localBeforeMerge, remoteData, {
-                incrementalOperational: fetchRes.incrementalOperational,
-                incrementalSinceIso: fetchRes.incrementalSinceIso
-              }).catch(() => {});
-            } else if (fetchRes.skippedUpToDate) {
+            } else {
               syncPendingTombstonesAndDeletesDirect().catch(() => {});
             }
           }
@@ -5641,19 +5645,6 @@ export default function App() {
               db={db}
               currentUser={effectiveUser}
               onSaveScores={handleSaveScores}
-            />
-          )}
-
-          {activeMenu === 'rekap-nilai' && (
-            <RekapitulasiNilaiView
-              classrooms={db.classrooms}
-              subjects={db.subjects}
-              students={db.students}
-              scores={db.scores}
-              teachingAssignments={db.teachingAssignments || EMPTY_ARRAY}
-              academicYear={db.schoolProfile.activeAcademicYear}
-              semester={db.schoolProfile.activeSemester}
-              currentUser={effectiveUser}
             />
           )}
 

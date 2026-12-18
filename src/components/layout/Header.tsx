@@ -9,6 +9,7 @@ import {
   SaveOperationResult
 } from '../../types/erapor';
 import { getAuthVerificationNotice } from '../../utils/authorizationGuard';
+import { isReadQuotaExhaustedNow, isWriteQuotaExhaustedNow } from '../../services/firebaseSync';
 import {
   Bell,
   Calendar,
@@ -529,29 +530,52 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <div className="font-bold text-slate-800">Mengapa status ini muncul?</div>
-                <p>
-                  Proyek Firebase Anda menggunakan paket gratis (<strong>Spark Plan</strong>) dengan batas <strong>20.000 unit tulis/hari</strong>. Kuota tulis harian ini telah tercapai dan akan otomatis direset oleh Google Cloud setiap <strong>tengah malam waktu Pasifik (sekitar pukul 15.00 WIB)</strong>. Anda tetap dapat memuat ulang nilai yang sudah tersimpan di Cloud menggunakan tombol di bawah. Informasi kuota lengkap dapat dipelajari di{' '}
-                  <a
-                    href="https://firebase.google.com/pricing#cloud-firestore"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-blue-600 underline font-semibold hover:text-blue-800 inline-flex items-center gap-0.5"
-                  >
-                    Panduan Harga Firebase Firestore
-                    <ExternalLink className="w-3 h-3 inline" />
-                  </a>.
-                </p>
-              </div>
+              {(() => {
+                const readExhausted = isReadQuotaExhaustedNow();
+                const writeExhausted = isWriteQuotaExhaustedNow();
+                const quotaTargetText =
+                  readExhausted && writeExhausted
+                    ? 'batas kuota baca (50.000 unit baca/hari) dan kuota tulis harian'
+                    : readExhausted
+                    ? 'batas kuota baca harian (50.000 unit baca/hari)'
+                    : 'batas kuota tulis harian (20.000–40.000 unit tulis/hari)';
 
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]">
-                <div className="font-semibold text-slate-800">Informasi Teknis Database:</div>
-                <div className="grid grid-cols-2 gap-2 font-mono text-[10px] text-slate-600">
-                  <div>Project: reverberant-tangent-vt3g1</div>
-                  <div>Status: Local Persistence Mode (Aman)</div>
-                </div>
-              </div>
+                return (
+                  <>
+                    <div className="space-y-2">
+                      <div className="font-bold text-slate-800">Mengapa status ini muncul?</div>
+                      <p>
+                        Proyek Firebase Anda menggunakan paket gratis (<strong>Spark Plan</strong>). Saat ini telah tercapai{' '}
+                        <strong>{quotaTargetText}</strong>. Kuota ini akan otomatis direset oleh Google Cloud setiap{' '}
+                        <strong>tengah malam waktu Pasifik (sekitar pukul 15.00 WIB)</strong>.{' '}
+                        {writeExhausted && !readExhausted
+                          ? 'Anda tetap dapat memuat ulang nilai yang sudah tersimpan di Cloud menggunakan tombol di bawah.'
+                          : 'Selama kuota baca tercapai, aplikasi otomatis menggunakan data lokal yang sudah tersimpan di browser agar tetap dapat bekerja tanpa error.'}{' '}
+                        Informasi kuota lengkap dapat dipelajari di{' '}
+                        <a
+                          href="https://firebase.google.com/pricing#cloud-firestore"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-blue-600 underline font-semibold hover:text-blue-800 inline-flex items-center gap-0.5"
+                        >
+                          Panduan Harga Firebase Firestore
+                          <ExternalLink className="w-3 h-3 inline" />
+                        </a>.
+                      </p>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]">
+                      <div className="font-semibold text-slate-800">Informasi Teknis Database:</div>
+                      <div className="grid grid-cols-2 gap-2 font-mono text-[10px] text-slate-600">
+                        <div>Project: reverberant-tangent-vt3g1</div>
+                        <div>
+                          Status: {readExhausted ? 'Kuota Baca Habis (Lokal Aktif)' : 'Kuota Tulis Habis (Lokal Aktif)'}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
 
               <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-2 border-t border-slate-100">
                 <div className="flex gap-2 w-full sm:w-auto">
