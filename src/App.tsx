@@ -1050,6 +1050,19 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!isAuthenticated || !currentUser || currentUser.role === 'admin') return;
+    const liveUser = (db.users || []).find((u) => u.id === currentUser.id);
+    if (liveUser && liveUser.status === 'inactive') {
+      logoutUser(currentUser).catch(() => {});
+      setIsAuthenticated(false);
+      setCurrentUser(null);
+      setAuthContext(null);
+      setActiveMenu('dashboard');
+      pushAlert('error', 'Akun Anda telah dinonaktifkan oleh Administrator.');
+    }
+  }, [isAuthenticated, currentUser, db.users]);
+
+  useEffect(() => {
     let isMounted = true;
     const unsubscribeSync = subscribeToSyncState(setCloudSyncState);
 
@@ -1243,14 +1256,14 @@ export default function App() {
               });
             }
 
-            // Update currentUser if the user account was deleted
+            // Update currentUser if the user account was deleted or refreshed from Cloud
             setCurrentUser((curr: User | null) => {
               if (!curr) return null;
-              const exists = cleaned.users.some((u: User) => u.id === curr.id);
-              if (!exists) {
+              const matched = cleaned.users.find((u: User) => u.id === curr.id);
+              if (!matched) {
                 return cleaned.users.find((u: User) => u.role === 'admin') || cleaned.users[0] || null;
               }
-              return curr;
+              return matched;
             });
 
             saveDatabase(cleaned);
@@ -3159,18 +3172,31 @@ export default function App() {
   };
 
   // Handlers for Users
-  const handleSaveUser = (user: User) => {
+  const handleSaveUser = (user: User): boolean => {
+    const actor = currentUser || effectiveUser;
     const adminAuth = authorizeSensitiveAdminAction({
-      user: currentUser,
+      user: actor,
       authContext,
-      actionLabel: 'pengelolaan akun pengguna'
+      actionLabel: 'pengelolaan akun pengguna',
+      allowBoundAdminFallback: true
     });
     if (!adminAuth.allowed) {
       pushAlert('error', adminAuth.reason || 'Akses ditolak untuk mengubah akun pengguna.');
-      return;
+      return false;
     }
 
-    const stampedUser: User = { ...user, updatedAt: new Date().toISOString() };
+    const normalizedStatus: 'active' | 'inactive' = user.status === 'inactive' ? 'inactive' : 'active';
+    if (actor && actor.id === user.id && normalizedStatus === 'inactive') {
+      pushAlert('error', 'Anda tidak dapat menonaktifkan akun yang sedang Anda gunakan.');
+      return false;
+    }
+
+    const stampedUser: User = {
+      ...user,
+      status: normalizedStatus,
+      updatedAt: new Date().toISOString()
+    };
+    removeDeletedEntityId('users', stampedUser.id);
     markPendingMasterCollection('users');
     updateDbAndSave((prev) => {
       const idx = prev.users.findIndex((u) => u.id === stampedUser.id);
@@ -3182,21 +3208,41 @@ export default function App() {
       }
       return { ...prev, users: newUsers };
     }, false, { collection: 'users', id: stampedUser.id, data: stampedUser });
-    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
-    logActivity(currentUser, 'Simpan Pengguna', `Menyimpan akun pengguna @${stampedUser.username}`);
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: actor?.name });
+    logActivity(
+      actor,
+      'Simpan Pengguna',
+      `Menyimpan akun pengguna @${stampedUser.username} (Status: ${normalizedStatus === 'active' ? 'Aktif' : 'Nonaktif'})`
+    );
+    return true;
   };
 
-  const handleDeleteUser = (userId: string) => {
+  const handleDeleteUser = (userId: string): boolean => {
+    const actor = currentUser || effectiveUser;
+    const adminAuth = authorizeSensitiveAdminAction({
+      user: actor,
+      authContext,
+      actionLabel: 'penghapusan akun pengguna',
+      allowBoundAdminFallback: true
+    });
+    if (!adminAuth.allowed) {
+      pushAlert('error', adminAuth.reason || 'Akses ditolak untuk menghapus akun pengguna.');
+      return false;
+    }
+
     if (currentUser && currentUser.id === userId) {
-      const fallbackAdmin = db.users.find((u) => u.role === 'admin' && u.id !== userId) || {
+      const fallbackAdmin = (dbRef.current?.users || db.users).find(
+        (u) => u.role === 'admin' && u.id !== userId
+      ) || {
         id: 'usr-admin-1',
         username: 'admin',
         name: 'Administrator Rapor',
         role: 'admin',
-        isActive: true
+        status: 'active'
       };
       setCurrentUser(fallbackAdmin as User);
     }
+    addDeletedEntityId('users', userId);
     deleteDocFromFirestore('users', userId).catch(() => {});
     updateDbAndSave(
       (prev) => ({
@@ -3205,14 +3251,40 @@ export default function App() {
       }),
       true
     );
-    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
-    logActivity(currentUser, 'Hapus Pengguna', `Menghapus akun pengguna ID: ${userId}`);
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: actor?.name });
+    logActivity(actor, 'Hapus Pengguna', `Menghapus akun pengguna ID: ${userId}`);
+    return true;
   };
 
   // Handlers for Homeroom Teacher (Wali Kelas) Accounts
-  const handleSaveWaliKelas = (user: User, teacherId: string, classId: string) => {
+  const handleSaveWaliKelas = (user: User, teacherId: string, classId: string): boolean => {
+    const actor = currentUser || effectiveUser;
+    const adminAuth = authorizeSensitiveAdminAction({
+      user: actor,
+      authContext,
+      actionLabel: 'pengelolaan akun wali kelas',
+      allowBoundAdminFallback: true
+    });
+    if (!adminAuth.allowed) {
+      pushAlert('error', adminAuth.reason || 'Akses ditolak untuk mengubah akun wali kelas.');
+      return false;
+    }
+
+    const normalizedStatus: 'active' | 'inactive' = user.status === 'inactive' ? 'inactive' : 'active';
+    if (actor && actor.id === user.id && normalizedStatus === 'inactive') {
+      pushAlert('error', 'Anda tidak dapat menonaktifkan akun yang sedang Anda gunakan.');
+      return false;
+    }
+
     const nowIso = new Date().toISOString();
-    const updatedUser: User = { ...user, teacherId, classId, updatedAt: nowIso };
+    const updatedUser: User = {
+      ...user,
+      teacherId,
+      classId,
+      status: normalizedStatus,
+      updatedAt: nowIso
+    };
+    removeDeletedEntityId('users', updatedUser.id);
     markPendingMasterCollection('users');
     markPendingMasterCollection('classrooms');
     markPendingMasterCollection('teachers');
@@ -3220,7 +3292,7 @@ export default function App() {
     let updatedClassroomsForSync: Classroom[] = [];
     updateDbAndSave((prev) => {
       // 1. Sync assignment in classrooms & teachers
-      const synced = syncHomeroomAssignment(prev, teacherId, classId, user.id);
+      const synced = syncHomeroomAssignment(prev, teacherId, classId, updatedUser.id);
       updatedTeachersForSync = synced.teachers.filter((t) => {
         const oldT = prev.teachers.find((pt) => pt.id === t.id);
         return !oldT || oldT.isHomeroom !== t.isHomeroom || oldT.homeroomClassId !== t.homeroomClassId;
@@ -3231,7 +3303,7 @@ export default function App() {
       });
 
       // 2. Upsert user in users table
-      const idx = synced.users.findIndex((u) => u.id === user.id);
+      const idx = synced.users.findIndex((u) => u.id === updatedUser.id);
       let newUsers = [...synced.users];
       if (idx >= 0) {
         newUsers[idx] = updatedUser;
@@ -3239,7 +3311,7 @@ export default function App() {
         newUsers.push(updatedUser);
       }
       return syncUsersWithTeachers({ ...synced, users: newUsers });
-    }, false, { collection: 'users', id: user.id, data: updatedUser });
+    }, false, { collection: 'users', id: updatedUser.id, data: updatedUser });
     if (updatedTeachersForSync.length > 0) {
       saveBatchToFirestoreDirect('teachers', updatedTeachersForSync)
         .then((res) => {
@@ -3254,13 +3326,14 @@ export default function App() {
         })
         .catch(() => {});
     }
-    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
-    const cls = db.classrooms.find((c) => c.id === classId);
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: actor?.name });
+    const cls = (dbRef.current?.classrooms || db.classrooms).find((c) => c.id === classId);
     logActivity(
-      currentUser,
+      actor,
       'Penugasan Wali Kelas',
-      `Menetapkan akun ${user.name} (@${user.username}) sebagai Wali ${cls?.name || classId}`
+      `Menetapkan akun ${updatedUser.name} (@${updatedUser.username}) sebagai Wali ${cls?.name || classId} (Status: ${normalizedStatus === 'active' ? 'Aktif' : 'Nonaktif'})`
     );
+    return true;
   };
 
   // Handlers for Teaching Assignments (Penugasan Guru Mengajar)
@@ -3317,21 +3390,34 @@ export default function App() {
     );
   };
 
-  const handleToggleUserStatus = (userId: string, newStatus: 'active' | 'inactive') => {
+  const handleToggleUserStatus = (userId: string, newStatus: 'active' | 'inactive'): boolean => {
+    const actor = currentUser || effectiveUser;
     const adminAuth = authorizeSensitiveAdminAction({
-      user: currentUser,
+      user: actor,
       authContext,
-      actionLabel: 'ubah status aktif akun'
+      actionLabel: 'ubah status aktif akun',
+      allowBoundAdminFallback: true
     });
     if (!adminAuth.allowed) {
       pushAlert('error', adminAuth.reason || 'Akses ditolak.');
-      return;
+      return false;
+    }
+
+    if (actor && actor.id === userId && newStatus === 'inactive') {
+      pushAlert('error', 'Anda tidak dapat menonaktifkan akun yang sedang Anda gunakan.');
+      return false;
     }
 
     const nowIso = new Date().toISOString();
-    const targetUser = db.users.find(u => u.id === userId);
-    const updatedUser = targetUser ? { ...targetUser, status: newStatus, updatedAt: nowIso } : null;
-    if (updatedUser) markPendingMasterCollection('users');
+    const targetUser = (dbRef.current?.users || db.users).find((u) => u.id === userId);
+    if (!targetUser) {
+      pushAlert('error', 'Akun pengguna tidak ditemukan.');
+      return false;
+    }
+
+    const updatedUser: User = { ...targetUser, status: newStatus, updatedAt: nowIso };
+    removeDeletedEntityId('users', userId);
+    markPendingMasterCollection('users');
 
     updateDbAndSave(
       (prev) => ({
@@ -3339,31 +3425,39 @@ export default function App() {
         users: prev.users.map((u) => (u.id === userId ? { ...u, status: newStatus, updatedAt: nowIso } : u))
       }),
       false,
-      updatedUser ? { collection: 'users', id: userId, data: updatedUser } : undefined
+      { collection: 'users', id: userId, data: updatedUser }
     );
-    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: actor?.name });
     logActivity(
-      currentUser,
+      actor,
       'Ubah Status Akun',
-      `Mengubah status akun ID ${userId} menjadi ${newStatus === 'active' ? 'Aktif' : 'Nonaktif'}`
+      `Mengubah status akun @${targetUser.username} (${targetUser.name}) menjadi ${newStatus === 'active' ? 'Aktif' : 'Nonaktif'}`
     );
+    return true;
   };
 
-  const handleResetUserPassword = (userId: string, newPass: string) => {
+  const handleResetUserPassword = (userId: string, newPass: string): boolean => {
+    const actor = currentUser || effectiveUser;
     const adminAuth = authorizeSensitiveAdminAction({
-      user: currentUser,
+      user: actor,
       authContext,
-      actionLabel: 'reset kata sandi pengguna'
+      actionLabel: 'reset kata sandi pengguna',
+      allowBoundAdminFallback: true
     });
     if (!adminAuth.allowed) {
       pushAlert('error', adminAuth.reason || 'Akses ditolak.');
-      return;
+      return false;
     }
 
     const nowIso = new Date().toISOString();
-    const targetUser = db.users.find(u => u.id === userId);
-    const updatedUser = targetUser ? { ...targetUser, password: newPass, updatedAt: nowIso } : null;
-    if (updatedUser) markPendingMasterCollection('users');
+    const targetUser = (dbRef.current?.users || db.users).find((u) => u.id === userId);
+    if (!targetUser) {
+      pushAlert('error', 'Akun pengguna tidak ditemukan.');
+      return false;
+    }
+
+    const updatedUser: User = { ...targetUser, password: newPass, updatedAt: nowIso };
+    markPendingMasterCollection('users');
 
     updateDbAndSave(
       (prev) => ({
@@ -3371,10 +3465,11 @@ export default function App() {
         users: prev.users.map((u) => (u.id === userId ? { ...u, password: newPass, updatedAt: nowIso } : u))
       }),
       false,
-      updatedUser ? { collection: 'users', id: userId, data: updatedUser } : undefined
+      { collection: 'users', id: userId, data: updatedUser }
     );
-    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
-    logActivity(currentUser, 'Reset Password', `Mereset password untuk akun pengguna ID: ${userId}`);
+    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: actor?.name });
+    logActivity(actor, 'Reset Password', `Mereset password untuk akun @${targetUser.username}`);
+    return true;
   };
 
   // Database Backup / Restore / Reset

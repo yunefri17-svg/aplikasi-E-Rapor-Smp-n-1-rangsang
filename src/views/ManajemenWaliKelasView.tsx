@@ -23,10 +23,10 @@ interface ManajemenWaliKelasViewProps {
   teachers: Teacher[];
   classrooms: Classroom[];
   currentUser: User;
-  onSaveWaliKelas: (user: User, teacherId: string, classId: string) => void;
-  onDeleteUser: (userId: string) => void;
-  onToggleStatus: (userId: string, newStatus: 'active' | 'inactive') => void;
-  onResetPassword: (userId: string, newPass: string) => void;
+  onSaveWaliKelas: (user: User, teacherId: string, classId: string) => boolean | void;
+  onDeleteUser: (userId: string) => boolean | void;
+  onToggleStatus: (userId: string, newStatus: 'active' | 'inactive') => boolean | void;
+  onResetPassword: (userId: string, newPass: string) => boolean | void;
   onSwitchUser: (user: User) => void;
 }
 
@@ -119,14 +119,17 @@ export const ManajemenWaliKelasView: React.FC<ManajemenWaliKelasViewProps> = ({
   const handleSaveModal = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formTeacherId || !formClassId || !formUsername) {
-      alert('Mohon lengkapi seluruh isian data akun wali kelas.');
       return;
     }
 
+    const existingUser = editingUserId ? users.find((u) => u.id === editingUserId) : undefined;
+    const selectedTeacher = teacherMap.get(formTeacherId);
     const targetUser: User = {
+      ...(existingUser || {}),
       id: editingUserId || `usr-wk-${Date.now()}`,
       username: formUsername.trim().toLowerCase(),
       name: formName.trim(),
+      nip: selectedTeacher?.nip || existingUser?.nip,
       role: 'walikelas',
       teacherId: formTeacherId,
       classId: formClassId,
@@ -134,7 +137,8 @@ export const ManajemenWaliKelasView: React.FC<ManajemenWaliKelasViewProps> = ({
       password: formPassword
     };
 
-    onSaveWaliKelas(targetUser, formTeacherId, formClassId);
+    const result = onSaveWaliKelas(targetUser, formTeacherId, formClassId);
+    if (result === false) return;
     setIsModalOpen(false);
   };
 
@@ -142,7 +146,8 @@ export const ManajemenWaliKelasView: React.FC<ManajemenWaliKelasViewProps> = ({
     e.preventDefault();
     if (!passwordModalUser || !newPassword.trim()) return;
 
-    onResetPassword(passwordModalUser.id, newPassword.trim());
+    const result = onResetPassword(passwordModalUser.id, newPassword.trim());
+    if (result === false) return;
     setPasswordSuccess(true);
     setTimeout(() => {
       setPasswordSuccess(false);

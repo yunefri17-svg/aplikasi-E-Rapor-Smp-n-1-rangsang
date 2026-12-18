@@ -37,11 +37,11 @@ interface ManajemenPenggunaViewProps {
   teachers: Teacher[];
   classrooms: Classroom[];
   currentUser: User;
-  onSaveUser: (user: User) => void;
-  onDeleteUser: (userId: string) => void;
+  onSaveUser: (user: User) => boolean | void;
+  onDeleteUser: (userId: string) => boolean | void;
   onSwitchUser?: (user: User) => void;
-  onToggleUserStatus?: (userId: string, status: 'active' | 'inactive') => void;
-  onResetPassword?: (userId: string, newPass: string) => void;
+  onToggleUserStatus?: (userId: string, status: 'active' | 'inactive') => boolean | void;
+  onResetPassword?: (userId: string, newPass: string) => boolean | void;
   auditLogs?: AuditLog[];
   subjects?: Subject[];
   teachingAssignments?: TeachingAssignment[];
@@ -75,8 +75,21 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState(false);
   const [savedToast, setSavedToast] = useState<string | null>(null);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
 
   const classMap = new Map(classrooms.map((c) => [c.id, c.name]));
+
+  const showSavedFeedback = (message: string) => {
+    setErrorToast(null);
+    setSavedToast(message);
+    setTimeout(() => setSavedToast(null), 4000);
+  };
+
+  const showErrorFeedback = (message: string) => {
+    setSavedToast(null);
+    setErrorToast(message);
+    setTimeout(() => setErrorToast(null), 5000);
+  };
 
   const handleOpenAdd = () => {
     setEditingUser({
@@ -101,27 +114,48 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
     e.preventDefault();
     if (editingUser) {
       const cleanUsername = editingUser.username.toLowerCase().replace(/\s+/g, '');
+      const status: 'active' | 'inactive' = editingUser.status === 'inactive' ? 'inactive' : 'active';
       const payload: User = {
         ...editingUser,
         username: cleanUsername,
         password: userPassword || editingUser.password || 'smpn1rangsang',
-        status: editingUser.status || 'active'
+        status
       };
-      onSaveUser(payload);
+      const result = onSaveUser(payload);
+      if (result === false) {
+        showErrorFeedback(`Gagal menyimpan perubahan akun @${cleanUsername}. Periksa otorisasi Administrator.`);
+        return;
+      }
       setIsModalOpen(false);
       setEditingUser(null);
-      setSavedToast(`Akun @${cleanUsername} (${payload.name}) berhasil disimpan dan disinkronkan ke Cloud Firestore.`);
-      setTimeout(() => setSavedToast(null), 4000);
+      showSavedFeedback(
+        `Akun @${cleanUsername} (${payload.name}) berhasil disimpan (${status === 'active' ? 'Aktif' : 'Nonaktif'}) dan disinkronkan.`
+      );
     }
+  };
+
+  const handleToggleStatusClick = (u: User) => {
+    if (!onToggleUserStatus) return;
+    const nextStatus: 'active' | 'inactive' = u.status === 'inactive' ? 'active' : 'inactive';
+    const result = onToggleUserStatus(u.id, nextStatus);
+    if (result === false) {
+      showErrorFeedback(`Gagal mengubah status akun @${u.username}. Periksa otorisasi Administrator.`);
+      return;
+    }
+    showSavedFeedback(
+      `Status akun @${u.username} (${u.name}) berhasil diubah menjadi ${nextStatus === 'active' ? 'Aktif' : 'Nonaktif'}.`
+    );
   };
 
   const handleResetPasswordSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (passwordModalUser && newPassword.trim()) {
-      if (onResetPassword) {
-        onResetPassword(passwordModalUser.id, newPassword.trim());
-      } else {
-        onSaveUser({ ...passwordModalUser, password: newPassword.trim() });
+      const result = onResetPassword
+        ? onResetPassword(passwordModalUser.id, newPassword.trim())
+        : onSaveUser({ ...passwordModalUser, password: newPassword.trim() });
+      if (result === false) {
+        showErrorFeedback(`Gagal mereset kata sandi akun @${passwordModalUser.username}.`);
+        return;
       }
       setPasswordSuccess(true);
       setTimeout(() => {
@@ -190,7 +224,13 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
         </button>
       </div>
 
-      {/* Sync Success Alert */}
+      {/* Sync Success / Error Alert */}
+      {errorToast && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2 animate-in fade-in duration-200 shadow-xs">
+          <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
+          <span className="font-semibold">{errorToast}</span>
+        </div>
+      )}
       {savedToast && (
         <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2 animate-in fade-in duration-200 shadow-xs">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -338,7 +378,7 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
                             {onToggleUserStatus && !isCurrent ? (
                               <button
                                 type="button"
-                                onClick={() => onToggleUserStatus(u.id, isActive ? 'inactive' : 'active')}
+                                onClick={() => handleToggleStatusClick(u)}
                                 className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer transition ${
                                   isActive
                                     ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
@@ -429,12 +469,14 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {teachers.map((t) => {
-                  const linkedUser = users.find(
+                  const normTeacherName = t.name.toLowerCase().trim();
+                  const linkedUsers = users.filter(
                     (u) =>
                       u.teacherId === t.id ||
                       (u.nip && t.nip && u.nip === t.nip) ||
-                      u.name.toLowerCase().trim() === t.name.toLowerCase().trim()
+                      u.name.toLowerCase().trim() === normTeacherName
                   );
+                  const primaryLinkedUser = linkedUsers[0];
 
                   return (
                     <tr key={t.id} className="hover:bg-slate-50/70 transition">
@@ -456,11 +498,27 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        {linkedUser ? (
-                          <div className="flex items-center gap-1.5">
-                            <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                            <span className="font-mono font-semibold text-slate-800">@{linkedUser.username}</span>
-                            <span className="text-[10px] text-slate-400">({linkedUser.role})</span>
+                        {linkedUsers.length > 0 ? (
+                          <div className="space-y-1">
+                            {linkedUsers.map((lu) => {
+                              const luActive = lu.status !== 'inactive';
+                              return (
+                                <div key={lu.id} className="flex items-center gap-1.5 flex-wrap">
+                                  <span
+                                    className={`w-2 h-2 rounded-full ${
+                                      luActive ? 'bg-emerald-500' : 'bg-rose-500'
+                                    }`}
+                                  />
+                                  <span className="font-mono font-semibold text-slate-800">@{lu.username}</span>
+                                  <span className="text-[10px] text-slate-400">({lu.role})</span>
+                                  {!luActive && (
+                                    <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                                      Nonaktif
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         ) : (
                           <span className="text-amber-600 font-medium italic text-[11px]">
@@ -469,14 +527,19 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
                         )}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        {linkedUser ? (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEdit(linkedUser)}
-                            className="px-2.5 py-1 rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold text-[11px] transition"
-                          >
-                            Kelola Akun
-                          </button>
+                        {primaryLinkedUser ? (
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            {linkedUsers.map((lu) => (
+                              <button
+                                key={lu.id}
+                                type="button"
+                                onClick={() => handleOpenEdit(lu)}
+                                className="px-2.5 py-1 rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold text-[11px] transition cursor-pointer"
+                              >
+                                {linkedUsers.length > 1 ? `Kelola (${lu.role})` : 'Kelola Akun'}
+                              </button>
+                            ))}
+                          </div>
                         ) : (
                           <button
                             type="button"

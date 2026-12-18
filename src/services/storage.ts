@@ -1366,18 +1366,26 @@ export const syncUsersWithTeachers = (db: AppDatabase): AppDatabase => {
   const teacherNipMap = new Map(teachers.filter((t) => t.nip && t.nip.trim()).map((t) => [t.nip.trim(), t]));
   const teacherNameMap = new Map(teachers.map((t) => [t.name.toLowerCase().replace(/[^a-z0-9]/g, ''), t]));
 
-  // 1. Remove users (guru/walikelas) whose corresponding teacher no longer exists in teachers table
+  const resolveMatchedTeacher = (u: User): Teacher | undefined => {
+    if (u.teacherId && teacherMap.has(u.teacherId)) return teacherMap.get(u.teacherId);
+    if (u.nip && u.nip.trim() && teacherNipMap.has(u.nip.trim())) return teacherNipMap.get(u.nip.trim());
+    if (u.name) {
+      const normName = u.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (normName && teacherNameMap.has(normName)) return teacherNameMap.get(normName);
+    }
+    return undefined;
+  };
+
+  // 1. Remove orphaned users (guru/walikelas) whose linked teacher no longer exists in teachers table,
+  // while preserving manually created accounts (with updatedAt and no broken teacherId) unless teachers was purged.
   updatedDb.users = users.filter((u) => {
     if (!u) return false;
-    // Always preserve administrator and headmaster accounts
     if (u.role === 'admin' || u.role === 'kepsek') return true;
-
-    // A teacher/walikelas account is only valid if a matching active teacher exists
-    const hasTeacherId = u.teacherId && teacherMap.has(u.teacherId);
-    const hasNip = u.nip && u.nip.trim() && teacherNipMap.has(u.nip.trim());
-    const hasName = u.name && teacherNameMap.has(u.name.toLowerCase().replace(/[^a-z0-9]/g, ''));
-
-    return Boolean(hasTeacherId || hasNip || hasName);
+    const matched = resolveMatchedTeacher(u);
+    if (matched) return true;
+    if (teachers.length === 0) return false;
+    if (u.teacherId) return false;
+    return Boolean(u.updatedAt);
   });
 
   // 2. Also ensure classrooms do not reference deleted homeroom teachers & are strictly sorted
@@ -1390,8 +1398,23 @@ export const syncUsersWithTeachers = (db: AppDatabase): AppDatabase => {
     })
   );
 
+  // Track teachers that already have at least one matching user (by teacherId, NIP, or name)
+  const existingUserTeacherIds = new Set<string>();
+  const teachersWithDedicatedWaliAccount = new Set<string>();
+  updatedDb.users.forEach((u) => {
+    if (!u) return;
+    const matched = resolveMatchedTeacher(u);
+    if (matched) {
+      existingUserTeacherIds.add(matched.id);
+      if (u.role === 'walikelas') {
+        teachersWithDedicatedWaliAccount.add(matched.id);
+      }
+    } else if (u.teacherId) {
+      existingUserTeacherIds.add(u.teacherId);
+    }
+  });
+
   // 3. Add users for active teachers if missing
-  const existingUserTeacherIds = new Set(updatedDb.users.filter((u) => u && u.teacherId).map((u) => u.teacherId));
   teachers.forEach((t) => {
     if (!t) return;
     if (!existingUserTeacherIds.has(t.id)) {
@@ -1408,24 +1431,29 @@ export const syncUsersWithTeachers = (db: AppDatabase): AppDatabase => {
     }
   });
 
-  // 4. Update existing user details (names, roles, classIds, NIPs)
+  // 4. Update existing user details (names, roles, classIds, NIPs) while strictly preserving account status
   updatedDb.users = updatedDb.users.map((u) => {
     if (!u) return u;
-    if (u.role === 'admin' || u.role === 'kepsek') return u;
-    const t =
-      (u.teacherId ? teacherMap.get(u.teacherId) : null) ||
-      (u.nip && u.nip.trim() ? teacherNipMap.get(u.nip.trim()) : null) ||
-      (u.name ? teacherNameMap.get(u.name.toLowerCase().replace(/[^a-z0-9]/g, '')) : null);
+    const preservedStatus: 'active' | 'inactive' = u.status === 'inactive' ? 'inactive' : 'active';
+    if (u.role === 'admin' || u.role === 'kepsek') {
+      return { ...u, status: preservedStatus };
+    }
+    const t = resolveMatchedTeacher(u);
+    if (!t) {
+      return { ...u, status: preservedStatus };
+    }
 
-    if (!t) return u;
+    const keepDualGuruRole =
+      u.role === 'guru' && t.isHomeroom && teachersWithDedicatedWaliAccount.has(t.id);
 
     return {
       ...u,
       name: t.name,
       nip: t.nip,
       teacherId: t.id,
-      classId: t.homeroomClassId,
-      role: t.isHomeroom ? 'walikelas' : 'guru'
+      classId: keepDualGuruRole ? u.classId : t.homeroomClassId,
+      role: keepDualGuruRole ? 'guru' : t.isHomeroom ? 'walikelas' : 'guru',
+      status: preservedStatus
     };
   });
 
