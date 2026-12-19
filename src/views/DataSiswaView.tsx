@@ -10,16 +10,23 @@ import {
   Edit,
   Trash2,
   X,
-  Printer,
-  FileSpreadsheet,
-  Check,
-  Lock
+  User as UserIcon,
+  Users,
+  History,
+  Camera
 } from 'lucide-react';
 import { exportStudentsToExcel } from '../services/excelService';
 import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
 import { sortClassrooms, parseClassroomRank } from '../utils/classroomSort';
-import { sortStudentsAlphabetically } from '../utils/studentSort';
-import { normalizeDateToIso } from '../utils/dateFormat';
+import { formatDisplayDate, normalizeDateToIso } from '../utils/dateFormat';
+import {
+  DEFAULT_DIPLOMA_NUMBER,
+  DEFAULT_GRADE_9_ENTRY_YEAR,
+  calculateStudentAge,
+  formatPhysicalMeasure,
+  resolveStudentAcceptedClass,
+  resolveStudentEntryYear
+} from '../utils/studentAdmissionHelper';
 
 interface DataSiswaViewProps {
   students: Student[];
@@ -29,6 +36,42 @@ interface DataSiswaViewProps {
   onNavigateToImport: () => void;
   currentUser: User;
 }
+
+type StudentFormTab = 'identitas' | 'orangtua' | 'riwayat';
+
+const compressImageFileToDataUrl = (file: File): Promise<string> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const targetW = 300;
+        const targetH = 400;
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result || ''));
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, targetW, targetH);
+        const scale = Math.max(targetW / img.width, targetH / img.height);
+        const drawW = img.width * scale;
+        const drawH = img.height * scale;
+        const dx = (targetW - drawW) / 2;
+        const dy = (targetH - drawH) / 2;
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.onerror = () => reject(new Error('File gambar tidak valid.'));
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+    reader.readAsDataURL(file);
+  });
+};
 
 export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
   students,
@@ -55,7 +98,9 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
   const [isEditMode, setIsEditMode] = useState(false);
   const [originalRawDob, setOriginalRawDob] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<StudentFormTab>('identitas');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState('');
 
   useEffect(() => {
     if (isWaliKelas) {
@@ -65,7 +110,6 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
     }
   }, [isWaliKelas, authorizedClassId]);
 
-  // Security check: if Wali Kelas has no assigned class or attempts to access another class
   const isUnauthorized =
     isWaliKelas && (!authorizedClassId || filterClass !== authorizedClassId);
   const attemptedClass =
@@ -91,62 +135,80 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
     );
   }
 
-  // Accessible classrooms dropdown list
   const sortedAllClassrooms = sortClassrooms(classrooms);
-
   const visibleClassrooms = isWaliKelas
     ? sortedAllClassrooms.filter((c) => c.id === currentUser.classId)
     : sortedAllClassrooms;
-
   const classMap = new Map(classrooms.map((c) => [c.id, c.name]));
 
   const filteredStudents = useMemo(() => {
     const raw = students.filter((s) => {
+      const q = search.toLowerCase();
       const matchesSearch =
-        s.name.toLowerCase().includes(search.toLowerCase()) ||
+        s.name.toLowerCase().includes(q) ||
         s.nisn.includes(search) ||
-        s.nis.includes(search);
+        s.nis.includes(search) ||
+        (s.nik || '').includes(search);
       const matchesClass = filterClass === 'all' || s.classId === filterClass;
       const matchesGender = filterGender === 'all' || s.gender === filterGender;
       return matchesSearch && matchesClass && matchesGender;
     });
 
     return [...raw].sort((a, b) => {
-      // 1. Sort by Class
       const clsA = classrooms.find((c) => c.id === a.classId);
       const clsB = classrooms.find((c) => c.id === b.classId);
-      
       const rankA = parseClassroomRank(clsA);
       const rankB = parseClassroomRank(clsB);
-      
       if (rankA.grade !== rankB.grade) return rankA.grade - rankB.grade;
       if (rankA.section !== rankB.section) return rankA.section - rankB.section;
-      
-      // 2. Sort by Name
       return (a.name || '').trim().localeCompare((b.name || '').trim(), 'id', { sensitivity: 'base' });
     });
   }, [students, search, filterClass, filterGender, classrooms]);
 
   const handleOpenAdd = () => {
+    const defaultCls = classrooms[0];
+    const defaultRank = parseClassroomRank(defaultCls);
     setEditingStudent({
       id: `std-${Date.now()}`,
       nis: String(Math.floor(24000 + Math.random() * 900)),
       nisn: String(Math.floor(1000000000 + Math.random() * 900000000)),
+      nik: '',
       name: '',
       gender: 'L',
       pob: 'Tanjung Samak',
       dob: '2011-01-01',
       religion: 'Islam',
-      address: 'Kecamatan Rangsang, Kab. Kepulauan Meranti',
+      address: '',
+      homePhone: '',
+      familyStatus: 'Anak Kandung',
+      childOrder: '',
+      bodyWeight: '',
+      bodyHeight: '',
       fatherName: '',
       motherName: '',
-      fatherJob: 'Nelayan',
-      motherJob: 'Ibu Rumah Tangga',
+      fatherJob: '',
+      motherJob: '',
+      parentAddress: '',
       parentPhone: '',
-      classId: classrooms[0]?.id || 'cls-vii-1',
+      guardianName: '',
+      guardianJob: '',
+      guardianPhone: '',
+      guardianAddress: '',
+      previousSchool: '',
+      acceptedClass: 'VII',
+      acceptedDate: '',
+      entryYear: defaultRank.grade === 9 ? DEFAULT_GRADE_9_ENTRY_YEAR : '',
+      exitDate: '',
+      diplomaNumber: DEFAULT_DIPLOMA_NUMBER,
+      graduationDate: '',
+      notes: '',
+      photoUrl: '',
+      classId: defaultCls?.id || 'cls-vii-1',
       status: 'Aktif'
     });
     setOriginalRawDob('');
+    setPhotoError('');
+    setActiveTab('identitas');
     setIsEditMode(false);
     setIsModalOpen(true);
   };
@@ -154,30 +216,83 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
   const handleOpenEdit = (s: Student) => {
     if (!canEditStudent(s)) return;
     const normalizedDob = normalizeDateToIso(s.dob);
+    const cls = classrooms.find((c) => c.id === s.classId);
     setOriginalRawDob(s.dob || '');
-    setEditingStudent({ ...s, dob: normalizedDob });
+    setEditingStudent({
+      ...s,
+      nik: s.nik ?? '',
+      dob: normalizedDob,
+      familyStatus: s.familyStatus ?? '',
+      childOrder: s.childOrder ?? '',
+      bodyWeight: s.bodyWeight ?? '',
+      bodyHeight: s.bodyHeight ?? '',
+      homePhone: s.homePhone ?? '',
+      motherJob: s.motherJob ?? '',
+      parentAddress: s.parentAddress ?? '',
+      guardianName: s.guardianName ?? '',
+      guardianJob: s.guardianJob ?? '',
+      guardianPhone: s.guardianPhone ?? '',
+      guardianAddress: s.guardianAddress ?? '',
+      previousSchool: s.previousSchool ?? '',
+      acceptedClass: s.acceptedClass || resolveStudentAcceptedClass(s, cls),
+      acceptedDate: s.acceptedDate ?? '',
+      entryYear: s.entryYear || resolveStudentEntryYear(s, cls),
+      exitDate: s.exitDate ?? '',
+      diplomaNumber: s.diplomaNumber?.trim() ? s.diplomaNumber : DEFAULT_DIPLOMA_NUMBER,
+      graduationDate: s.graduationDate ?? '',
+      notes: s.notes ?? '',
+      photoUrl: s.photoUrl ?? ''
+    });
+    setPhotoError('');
+    setActiveTab('identitas');
     setIsEditMode(true);
     setIsModalOpen(true);
   };
 
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingStudent) return;
+    if (!file.type.startsWith('image/')) {
+      setPhotoError('Pilih file gambar (JPG/PNG).');
+      return;
+    }
+    try {
+      setPhotoError('');
+      const dataUrl = await compressImageFileToDataUrl(file);
+      setEditingStudent({ ...editingStudent, photoUrl: dataUrl });
+    } catch (err: any) {
+      setPhotoError(err?.message || 'Gagal memuat foto.');
+    }
+  };
+
   const handleModalSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (editingStudent) {
-      onSaveStudent(editingStudent);
-      setIsModalOpen(false);
-      setEditingStudent(null);
-      setIsEditMode(false);
-      setOriginalRawDob('');
-    }
+    if (!editingStudent) return;
+    const cleaned: Student = {
+      ...editingStudent,
+      name: (editingStudent.name || '').trim(),
+      nis: (editingStudent.nis || '').trim(),
+      nisn: (editingStudent.nisn || '').trim(),
+      nik: (editingStudent.nik || '').replace(/\s+/g, '').trim(),
+      pob: (editingStudent.pob || '').trim(),
+      address: (editingStudent.address || '').trim(),
+      diplomaNumber: (editingStudent.diplomaNumber || '').trim() || DEFAULT_DIPLOMA_NUMBER
+    };
+    onSaveStudent(cleaned);
+    setIsModalOpen(false);
+    setEditingStudent(null);
+    setIsEditMode(false);
+    setOriginalRawDob('');
   };
 
   const handleExportExcel = () => {
     exportStudentsToExcel(filteredStudents, classrooms);
   };
 
-  const handlePrintList = () => {
-    window.print();
-  };
+  const liveAge = editingStudent ? calculateStudentAge(editingStudent.dob) : null;
+  const editingClassroom = editingStudent
+    ? classrooms.find((c) => c.id === editingStudent.classId)
+    : undefined;
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -189,11 +304,11 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
             Data Peserta Didik (Siswa)
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Manajemen data induk siswa resmi Dapodik SMP Negeri 1 Rangsang, NISN, rombel, dan biodata keluarga.
+            Data induk lengkap peserta didik SMP Negeri 1 Rangsang yang tersinkron langsung dengan Buku Induk Siswa, Rapor, dan Transkrip.
           </p>
           {isWaliKelas && authorizedClass && (
             <p className="text-[11px] font-semibold text-blue-700 mt-1">
-              Akses Wali Kelas ({authorizedClass.name}): Anda dapat mengedit biodata, data orang tua, dan identitas Buku Induk/Rapor siswa pada kelas perwalian Anda.
+              Akses Wali Kelas ({authorizedClass.name}): Anda dapat mengedit biodata, data orang tua/wali, serta riwayat Buku Induk siswa pada kelas perwalian Anda.
             </p>
           )}
         </div>
@@ -201,8 +316,8 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={handleExportExcel}
-            className="px-3 py-2 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold flex items-center gap-1.5 transition"
-            title="Ekspor ke Excel"
+            className="px-3 py-2 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
+            title="Ekspor ke Excel lengkap dengan seluruh field Buku Induk"
           >
             <Download className="w-3.5 h-3.5 text-emerald-600" />
             Ekspor Excel
@@ -211,7 +326,7 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
           {currentUser.role === 'admin' && (
             <button
               onClick={onNavigateToImport}
-              className="px-3 py-2 rounded-xl border border-blue-200 bg-blue-50/70 text-blue-700 hover:bg-blue-100 text-xs font-semibold flex items-center gap-1.5 transition"
+              className="px-3 py-2 rounded-xl border border-blue-200 bg-blue-50/70 text-blue-700 hover:bg-blue-100 text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 cursor-pointer"
               title="Impor Data dari Excel Dapodik"
             >
               <Upload className="w-3.5 h-3.5 text-blue-600" />
@@ -222,7 +337,7 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
           {currentUser.role === 'admin' && (
             <button
               onClick={handleOpenAdd}
-              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition"
+              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               Tambah Siswa
@@ -232,12 +347,12 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
       </div>
 
       {/* Filter and search bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row gap-3 items-center justify-between">
+      <div className="bg-white p-4 rounded-xl border border-slate-200 flex flex-col md:flex-row gap-3 items-center justify-between">
         <div className="relative w-full md:w-80">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
           <input
             type="text"
-            placeholder="Cari siswa, NISN, atau NIS..."
+            placeholder="Cari siswa, NISN, NIS, atau NIK..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
@@ -271,109 +386,112 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
             <option value="P">Perempuan (P)</option>
           </select>
 
-          <span className="text-xs font-semibold text-slate-500 ml-2">
+          <span className="text-xs font-medium text-slate-500 ml-2 tabular-nums">
             Total: {filteredStudents.length} siswa
           </span>
         </div>
       </div>
 
       {/* Student Data Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200">
               <tr>
-                <th className="px-4 py-3">No</th>
-                <th className="px-4 py-3">NISN / NIS</th>
-                <th className="px-4 py-3">Nama Lengkap Siswa</th>
-                <th className="px-4 py-3 text-center">JK</th>
-                <th className="px-4 py-3">Tempat, Tgl Lahir</th>
-                <th className="px-4 py-3">Kelas / Rombel</th>
-                <th className="px-4 py-3">Nama Orang Tua</th>
-                <th className="px-4 py-3 text-center">Status</th>
+                <th className="px-3.5 py-3 w-10 text-center">No</th>
+                <th className="px-3.5 py-3">NISN / NIS</th>
+                <th className="px-3.5 py-3">Nama Lengkap Siswa</th>
+                <th className="px-3.5 py-3 text-center">JK</th>
+                <th className="px-3.5 py-3">TTL / Umur / BB·TB</th>
+                <th className="px-3.5 py-3">Kelas · Angkatan</th>
+                <th className="px-3.5 py-3">Orang Tua / Wali</th>
+                <th className="px-3.5 py-3 text-center">Status</th>
                 {canShowActionColumn && (
-                  <th className="px-4 py-3 text-right">Aksi</th>
+                  <th className="px-3.5 py-3 text-right">Aksi</th>
                 )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={canShowActionColumn ? 9 : 8} className="px-4 py-8 text-center text-slate-400">
+                  <td colSpan={canShowActionColumn ? 9 : 8} className="px-4 py-10 text-center text-slate-400">
                     Tidak ada data peserta didik yang cocok dengan filter pencarian.
                   </td>
                 </tr>
               ) : (
-                filteredStudents.map((std, idx) => (
-                  <tr key={std.id} className="hover:bg-slate-50/70 transition">
-                    <td className="px-4 py-3 text-slate-500 font-medium">{idx + 1}</td>
-                    <td className="px-4 py-3 font-mono">
-                      <div className="font-bold text-slate-800">{std.nisn}</div>
-                      <div className="text-[10px] text-slate-400">NIS: {std.nis}</div>
-                    </td>
-                    <td className="px-4 py-3 font-bold text-slate-800 text-[13px]">
-                      {std.name}
-                      <div className="text-[10px] text-slate-400 font-normal truncate max-w-xs">
-                        {std.address}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      <span
-                        className={`inline-block w-6 h-6 leading-6 text-center rounded-full text-[10px] font-bold ${
-                          std.gender === 'L'
-                            ? 'bg-blue-100 text-blue-700'
-                            : 'bg-pink-100 text-pink-700'
-                        }`}
-                      >
-                        {std.gender}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">
-                      <div>{std.pob}</div>
-                      <div className="text-[10px] text-slate-400">
-                        {/^\d{4,5}(?:\.\d+)?$/.test((std.dob || '').trim())
-                          ? normalizeDateToIso(std.dob) || std.dob
-                          : std.dob}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 font-bold text-[11px] border border-blue-200">
-                        {classMap.get(std.classId) || std.classId}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">
-                      <div>Ayah: {std.fatherName || '-'}</div>
-                      <div className="text-[10px] text-slate-400">Ibu: {std.motherName || '-'}</div>
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        {std.status}
-                      </span>
-                    </td>
-                    {canShowActionColumn && (
-                      <td className="px-4 py-3 text-right space-x-1">
-                        {canEditStudent(std) && (
-                          <button
-                            onClick={() => handleOpenEdit(std)}
-                            className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 transition"
-                            title="Edit Biodata Siswa"
-                          >
-                            <Edit className="w-4 h-4" />
-                          </button>
-                        )}
-                        {isAdmin && (
-                          <button
-                            onClick={() => setDeleteConfirmId(std.id)}
-                            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 transition"
-                            title="Hapus Siswa"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
+                filteredStudents.map((std, idx) => {
+                  const cls = classrooms.find((c) => c.id === std.classId);
+                  const age = calculateStudentAge(std.dob);
+                  const entryYear = resolveStudentEntryYear(std, cls);
+                  const bb = formatPhysicalMeasure(std.bodyWeight, 'kg');
+                  const tb = formatPhysicalMeasure(std.bodyHeight, 'cm');
+                  return (
+                    <tr key={std.id} className="hover:bg-slate-50/70 transition">
+                      <td className="px-3.5 py-3 text-center text-slate-500 font-medium tabular-nums">
+                        {idx + 1}
                       </td>
-                    )}
-                  </tr>
-                ))
+                      <td className="px-3.5 py-3 font-mono tabular-nums">
+                        <div className="font-bold text-slate-800">{std.nisn}</div>
+                        <div className="text-[11px] text-slate-500">NIS: {std.nis}</div>
+                        <div className="text-[11px] text-slate-500">NIK: {std.nik?.trim() || '-'}</div>
+                      </td>
+                      <td className="px-3.5 py-3">
+                        <div className="font-bold text-slate-900 text-[13px]">{std.name}</div>
+                        <div className="text-[11px] text-slate-500 truncate max-w-xs">
+                          {std.address || '-'}
+                        </div>
+                      </td>
+                      <td className="px-3.5 py-3 text-center font-semibold text-slate-700">
+                        {std.gender}
+                      </td>
+                      <td className="px-3.5 py-3 text-slate-700">
+                        <div>
+                          {std.pob || '-'},{' '}
+                          <span className="font-mono tabular-nums">{formatDisplayDate(std.dob)}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 tabular-nums">
+                          {age !== null ? `${age} thn` : 'Umur -'} · BB {bb} · TB {tb}
+                        </div>
+                      </td>
+                      <td className="px-3.5 py-3">
+                        <div className="font-bold text-slate-800">{classMap.get(std.classId) || std.classId}</div>
+                        <div className="text-[11px] text-slate-500 tabular-nums">Angkatan {entryYear}</div>
+                      </td>
+                      <td className="px-3.5 py-3 text-slate-700">
+                        <div>Ayah: {std.fatherName || '-'}</div>
+                        <div className="text-[11px] text-slate-500">
+                          Ibu: {std.motherName || '-'}
+                          {std.guardianName ? ` · Wali: ${std.guardianName}` : ''}
+                        </div>
+                      </td>
+                      <td className="px-3.5 py-3 text-center font-semibold text-slate-700">
+                        {std.status}
+                      </td>
+                      {canShowActionColumn && (
+                        <td className="px-3.5 py-3 text-right space-x-1 whitespace-nowrap">
+                          {canEditStudent(std) && (
+                            <button
+                              onClick={() => handleOpenEdit(std)}
+                              className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 transition cursor-pointer"
+                              title="Edit Biodata & Buku Induk Siswa"
+                            >
+                              <Edit className="w-4 h-4" />
+                            </button>
+                          )}
+                          {isAdmin && (
+                            <button
+                              onClick={() => setDeleteConfirmId(std.id)}
+                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                              title="Hapus Siswa"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -391,7 +509,7 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 onClick={() => setDeleteConfirmId(null)}
-                className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 Batal
               </button>
@@ -400,7 +518,7 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
                   onDeleteStudent(deleteConfirmId);
                   setDeleteConfirmId(null);
                 }}
-                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
               >
                 Ya, Hapus
               </button>
@@ -412,292 +530,592 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
       {/* Add / Edit Student Modal */}
       {isModalOpen && editingStudent && (
         <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl border border-slate-200 animate-in zoom-in-95 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="font-bold text-base text-slate-900">
-                {isEditMode ? 'Edit Data Peserta Didik' : 'Tambah Peserta Didik Baru'}
-              </h3>
+          <div className="bg-white rounded-2xl max-w-3xl w-full shadow-2xl border border-slate-200 animate-in zoom-in-95 max-h-[92vh] flex flex-col overflow-hidden">
+            {/* Modal Header */}
+            <div className="px-6 py-4 flex items-center justify-between border-b border-slate-200 shrink-0">
+              <div>
+                <h3 className="font-bold text-base text-slate-900">
+                  {isEditMode ? 'Edit Data Peserta Didik' : 'Tambah Peserta Didik Baru'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Seluruh data tersinkronisasi otomatis ke halaman Buku Induk Siswa &amp; Rapor.
+                </p>
+              </div>
               <button
+                type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+                aria-label="Tutup form"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleModalSubmit} className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">Nama Lengkap Siswa</label>
-                  <input
-                    type="text"
-                    value={editingStudent.name}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, name: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-bold text-sm"
-                    placeholder="Nama sesuai akta lahir / ijazah SD"
-                    required
-                  />
-                </div>
+            {/* Section Tabs */}
+            <div className="px-6 pt-3 pb-2 bg-slate-50 border-b border-slate-200 shrink-0">
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('identitas')}
+                  className={`px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                    activeTab === 'identitas'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <UserIcon className="w-3.5 h-3.5" />
+                  Identitas &amp; Fisik
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('orangtua')}
+                  className={`px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                    activeTab === 'orangtua'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  Orang Tua &amp; Wali
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('riwayat')}
+                  className={`px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                    activeTab === 'riwayat'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  Riwayat Masuk &amp; Keluar
+                </button>
+              </div>
+            </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">NISN (10 Digit)</label>
-                  <input
-                    type="text"
-                    value={editingStudent.nisn}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, nisn: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono"
-                    placeholder="Contoh: 0115432901"
-                    required
-                  />
-                </div>
+            <form onSubmit={handleModalSubmit} className="flex flex-col flex-1 overflow-hidden text-xs">
+              <div className="p-6 overflow-y-auto space-y-5 flex-1">
+                {activeTab === 'identitas' && (
+                  <div className="space-y-4">
+                    {/* Photo + Core ID row */}
+                    <div className="flex flex-col sm:flex-row gap-5 items-start">
+                      <div className="flex flex-col items-center gap-2 shrink-0">
+                        <div className="w-24 h-32 rounded-lg border border-slate-300 bg-slate-50 overflow-hidden flex items-center justify-center text-slate-400 text-[10px] text-center">
+                          {editingStudent.photoUrl ? (
+                            <img
+                              src={editingStudent.photoUrl}
+                              alt={`Pas foto ${editingStudent.name || 'siswa'}`}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span className="px-2 leading-snug">Pas Foto 3×4 cm</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <label className="px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer flex items-center gap-1">
+                            <Camera className="w-3 h-3" />
+                            Unggah
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={handlePhotoUpload}
+                              className="hidden"
+                            />
+                          </label>
+                          {editingStudent.photoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setEditingStudent({ ...editingStudent, photoUrl: '' })}
+                              className="px-2 py-1 rounded-md text-[11px] font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              Hapus
+                            </button>
+                          )}
+                        </div>
+                        {photoError && (
+                          <span className="text-[10px] text-rose-600 max-w-[100px] text-center">{photoError}</span>
+                        )}
+                      </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">NIS Sekolah</label>
-                  <input
-                    type="text"
-                    value={editingStudent.nis}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, nis: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono"
-                    placeholder="Contoh: 24701"
-                    required
-                  />
-                </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1 w-full">
+                        <div className="sm:col-span-2">
+                          <label className="block font-semibold text-slate-700 mb-1">Nama Lengkap Siswa</label>
+                          <input
+                            type="text"
+                            value={editingStudent.name}
+                            onChange={(e) => setEditingStudent({ ...editingStudent, name: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-bold text-sm"
+                            placeholder="Nama sesuai akta lahir / ijazah SD"
+                            required
+                          />
+                        </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Jenis Kelamin</label>
-                  <select
-                    value={editingStudent.gender}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, gender: e.target.value as any })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                  >
-                    <option value="L">Laki-Laki</option>
-                    <option value="P">Perempuan</option>
-                  </select>
-                </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">NISN (10 Digit)</label>
+                          <input
+                            type="text"
+                            value={editingStudent.nisn}
+                            onChange={(e) => setEditingStudent({ ...editingStudent, nisn: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono tabular-nums"
+                            placeholder="Contoh: 0115432901"
+                            required
+                          />
+                        </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Agama</label>
-                  <select
-                    value={editingStudent.religion}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, religion: e.target.value as any })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                  >
-                    <option value="Islam">Islam</option>
-                    <option value="Kristen">Kristen</option>
-                    <option value="Katolik">Katolik</option>
-                    <option value="Hindu">Hindu</option>
-                    <option value="Buddha">Buddha</option>
-                    <option value="Konghucu">Konghucu</option>
-                  </select>
-                </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">NIS Sekolah</label>
+                          <input
+                            type="text"
+                            value={editingStudent.nis}
+                            onChange={(e) => setEditingStudent({ ...editingStudent, nis: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono tabular-nums"
+                            placeholder="Contoh: 24701"
+                            required
+                          />
+                        </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Tempat Lahir</label>
-                  <input
-                    type="text"
-                    value={editingStudent.pob}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, pob: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                    placeholder="Contoh: Tanjung Samak"
-                    required
-                  />
-                </div>
+                        <div className="sm:col-span-2">
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            NIK Siswa <span className="font-normal text-slate-400">(16 Digit · Opsional)</span>
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={16}
+                            value={editingStudent.nik || ''}
+                            onChange={(e) =>
+                              setEditingStudent({
+                                ...editingStudent,
+                                nik: e.target.value.replace(/\D/g, '').slice(0, 16)
+                              })
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono tabular-nums"
+                            placeholder="Contoh: 1410011505110001"
+                          />
+                        </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Tanggal Lahir</label>
-                  <input
-                    type="date"
-                    value={editingStudent.dob || ''}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, dob: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                    required
-                  />
-                  {!editingStudent.dob && originalRawDob && (
-                    <p className="mt-1 text-[10px] text-amber-700">
-                      Format sebelumnya ({originalRawDob}) belum standar. Silakan pilih ulang tanggal lahir.
-                    </p>
-                  )}
-                </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Rombel / Kelas</label>
+                          <select
+                            value={editingStudent.classId}
+                            onChange={(e) => {
+                              const nextClassId = e.target.value;
+                              const nextCls = classrooms.find((c) => c.id === nextClassId);
+                              const nextRank = parseClassroomRank(nextCls);
+                              setEditingStudent({
+                                ...editingStudent,
+                                classId: nextClassId,
+                                entryYear:
+                                  !editingStudent.entryYear && nextRank.grade === 9
+                                    ? DEFAULT_GRADE_9_ENTRY_YEAR
+                                    : editingStudent.entryYear
+                              });
+                            }}
+                            disabled={isWaliKelas}
+                            className={`w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-bold ${
+                              isWaliKelas ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white'
+                            }`}
+                          >
+                            {sortedAllClassrooms.map((c) => (
+                              <option key={c.id} value={c.id}>{c.name}</option>
+                            ))}
+                          </select>
+                        </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Rombel / Kelas</label>
-                  <select
-                    value={editingStudent.classId}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, classId: e.target.value })}
-                    disabled={isWaliKelas}
-                    className={`w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-bold ${
-                      isWaliKelas ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''
-                    }`}
-                  >
-                    {sortedAllClassrooms.map((c) => (
-                      <option key={c.id} value={c.id}>{c.name}</option>
-                    ))}
-                  </select>
-                  {isWaliKelas && (
-                    <p className="mt-1 text-[10px] text-slate-500">
-                      Perpindahan rombel hanya dapat dilakukan oleh Administrator.
-                    </p>
-                  )}
-                </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Status Keaktifan</label>
+                          <select
+                            value={editingStudent.status}
+                            onChange={(e) => setEditingStudent({ ...editingStudent, status: e.target.value as Student['status'] })}
+                            disabled={isWaliKelas}
+                            className={`w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 ${
+                              isWaliKelas ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white'
+                            }`}
+                          >
+                            <option value="Aktif">Aktif</option>
+                            <option value="Mutasi">Mutasi Keluar</option>
+                            <option value="Lulus">Lulus</option>
+                            <option value="Keluar">Keluar</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Status Keaktifan</label>
-                  <select
-                    value={editingStudent.status}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, status: e.target.value as any })}
-                    disabled={isWaliKelas}
-                    className={`w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 ${
-                      isWaliKelas ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''
-                    }`}
-                  >
-                    <option value="Aktif">Aktif</option>
-                    <option value="Mutasi">Mutasi Keluar</option>
-                    <option value="Lulus">Lulus</option>
-                    <option value="Keluar">Keluar</option>
-                  </select>
-                  {isWaliKelas && (
-                    <p className="mt-1 text-[10px] text-slate-500">
-                      Perubahan status keaktifan/mutasi dikelola oleh Administrator.
-                    </p>
-                  )}
-                </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Jenis Kelamin</label>
+                        <select
+                          value={editingStudent.gender}
+                          onChange={(e) => setEditingStudent({ ...editingStudent, gender: e.target.value as 'L' | 'P' })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                        >
+                          <option value="L">Laki-Laki (L)</option>
+                          <option value="P">Perempuan (P)</option>
+                        </select>
+                      </div>
 
-                <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">Alamat Tempat Tinggal</label>
-                  <input
-                    type="text"
-                    value={editingStudent.address}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, address: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                    placeholder="Nama jalan, RT/RW, Dusun, Desa"
-                    required
-                  />
-                </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Agama</label>
+                        <select
+                          value={editingStudent.religion}
+                          onChange={(e) => setEditingStudent({ ...editingStudent, religion: e.target.value as Student['religion'] })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                        >
+                          <option value="Islam">Islam</option>
+                          <option value="Kristen">Kristen</option>
+                          <option value="Katolik">Katolik</option>
+                          <option value="Hindu">Hindu</option>
+                          <option value="Buddha">Buddha</option>
+                          <option value="Konghucu">Konghucu</option>
+                        </select>
+                      </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Nama Ayah</label>
-                  <input
-                    type="text"
-                    value={editingStudent.fatherName}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, fatherName: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Tempat Lahir</label>
+                        <input
+                          type="text"
+                          value={editingStudent.pob}
+                          onChange={(e) => setEditingStudent({ ...editingStudent, pob: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                          placeholder="Contoh: Tanjung Samak"
+                          required
+                        />
+                      </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Pekerjaan Ayah</label>
-                  <input
-                    type="text"
-                    value={editingStudent.fatherJob}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, fatherJob: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Tanggal Lahir <span className="font-normal text-slate-400">(tgl-bln-thn)</span>
+                        </label>
+                        <input
+                          type="date"
+                          value={editingStudent.dob || ''}
+                          onChange={(e) => setEditingStudent({ ...editingStudent, dob: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono"
+                          required
+                        />
+                        <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                          {editingStudent.dob
+                            ? `Tampil: ${formatDisplayDate(editingStudent.dob)} · Umur: ${liveAge !== null ? `${liveAge} tahun` : '-'}`
+                            : originalRawDob
+                            ? `Format sebelumnya (${originalRawDob}) belum standar.`
+                            : 'Pilih tanggal lahir siswa'}
+                        </p>
+                      </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Nama Ibu</label>
-                  <input
-                    type="text"
-                    value={editingStudent.motherName}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, motherName: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Berat Badan / BB (kg)</label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={editingStudent.bodyWeight ?? ''}
+                          onChange={(e) => setEditingStudent({ ...editingStudent, bodyWeight: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 tabular-nums"
+                          placeholder="Contoh: 45"
+                        />
+                      </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">No. HP Orang Tua / WhatsApp</label>
-                  <input
-                    type="text"
-                    value={editingStudent.parentPhone}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, parentPhone: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Tinggi Badan / TB (cm)</label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={editingStudent.bodyHeight ?? ''}
+                          onChange={(e) => setEditingStudent({ ...editingStudent, bodyHeight: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 tabular-nums"
+                          placeholder="Contoh: 152"
+                        />
+                      </div>
 
-                {/* Data Tambahan Buku Induk & Halaman Identitas Rapor */}
-                <div className="sm:col-span-2 pt-2 border-t border-slate-200">
-                  <p className="font-bold text-slate-800 text-xs mb-2">
-                    Informasi Buku Induk & Lembar Identitas Rapor (Opsional)
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Status dalam Keluarga</label>
+                        <input
+                          type="text"
+                          value={editingStudent.familyStatus || ''}
+                          onChange={(e) => setEditingStudent({ ...editingStudent, familyStatus: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                          placeholder="Anak Kandung"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Anak Ke-</label>
+                        <input
+                          type="text"
+                          value={editingStudent.childOrder ?? ''}
+                          onChange={(e) => setEditingStudent({ ...editingStudent, childOrder: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 tabular-nums"
+                          placeholder="Contoh: 1"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">No. Telepon Rumah</label>
+                        <input
+                          type="text"
+                          value={editingStudent.homePhone || ''}
+                          onChange={(e) => setEditingStudent({ ...editingStudent, homePhone: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono"
+                          placeholder="-"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3">
+                        <label className="block font-semibold text-slate-700 mb-1">Alamat Tempat Tinggal</label>
+                        <input
+                          type="text"
+                          value={editingStudent.address}
+                          onChange={(e) => setEditingStudent({ ...editingStudent, address: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                          placeholder="Nama jalan, RT/RW, Dusun, Desa, Kecamatan"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'orangtua' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Status dlm Keluarga</label>
+                      <label className="block font-semibold text-slate-700 mb-1">Nama Ayah Kandung</label>
                       <input
                         type="text"
-                        value={editingStudent.familyStatus || ''}
-                        placeholder="Anak Kandung"
-                        onChange={(e) => setEditingStudent({ ...editingStudent, familyStatus: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+                        value={editingStudent.fatherName}
+                        onChange={(e) => setEditingStudent({ ...editingStudent, fatherName: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                        placeholder="-"
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Anak Ke-</label>
+                      <label className="block font-semibold text-slate-700 mb-1">Pekerjaan Ayah</label>
                       <input
                         type="text"
-                        value={editingStudent.childOrder || ''}
-                        placeholder="1"
-                        onChange={(e) => setEditingStudent({ ...editingStudent, childOrder: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+                        value={editingStudent.fatherJob}
+                        onChange={(e) => setEditingStudent({ ...editingStudent, fatherJob: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                        placeholder="Contoh: Nelayan / Wiraswasta / PNS"
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Sekolah Asal</label>
+                      <label className="block font-semibold text-slate-700 mb-1">Nama Ibu Kandung</label>
+                      <input
+                        type="text"
+                        value={editingStudent.motherName}
+                        onChange={(e) => setEditingStudent({ ...editingStudent, motherName: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                        placeholder="-"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Pekerjaan Ibu</label>
+                      <input
+                        type="text"
+                        value={editingStudent.motherJob || ''}
+                        onChange={(e) => setEditingStudent({ ...editingStudent, motherJob: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                        placeholder="Contoh: Ibu Rumah Tangga / Pedagang"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">No. HP Orang Tua / WhatsApp</label>
+                      <input
+                        type="text"
+                        value={editingStudent.parentPhone}
+                        onChange={(e) => setEditingStudent({ ...editingStudent, parentPhone: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono"
+                        placeholder="08..."
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Alamat Orang Tua (jika berbeda)</label>
+                      <input
+                        type="text"
+                        value={editingStudent.parentAddress || ''}
+                        onChange={(e) => setEditingStudent({ ...editingStudent, parentAddress: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                        placeholder="Kosongkan jika sama dengan alamat siswa"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2 pt-3 border-t border-slate-100">
+                      <p className="font-bold text-slate-800 text-xs mb-3">
+                        Data Wali Peserta Didik (Isi jika siswa tinggal bersama wali)
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Nama Wali</label>
+                          <input
+                            type="text"
+                            value={editingStudent.guardianName || ''}
+                            onChange={(e) => setEditingStudent({ ...editingStudent, guardianName: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                            placeholder="-"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Pekerjaan Wali</label>
+                          <input
+                            type="text"
+                            value={editingStudent.guardianJob || ''}
+                            onChange={(e) => setEditingStudent({ ...editingStudent, guardianJob: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                            placeholder="-"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">No. HP Wali</label>
+                          <input
+                            type="text"
+                            value={editingStudent.guardianPhone || ''}
+                            onChange={(e) => setEditingStudent({ ...editingStudent, guardianPhone: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono"
+                            placeholder="-"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Alamat Wali</label>
+                          <input
+                            type="text"
+                            value={editingStudent.guardianAddress || ''}
+                            onChange={(e) => setEditingStudent({ ...editingStudent, guardianAddress: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                            placeholder="-"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            Keterangan / Catatan Singkat (Pekerjaan/Keluarga)
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={editingStudent.notes || ''}
+                            onChange={(e) => setEditingStudent({ ...editingStudent, notes: e.target.value })}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                            placeholder="Catatan singkat tambahan jika ada (mis. penerima PIP, yatim/piatu, dll.)"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'riwayat' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">Asal Sekolah (SD / MI)</label>
                       <input
                         type="text"
                         value={editingStudent.previousSchool || ''}
-                        placeholder="SD Negeri 01 Tanjung Samak"
                         onChange={(e) => setEditingStudent({ ...editingStudent, previousSchool: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                        placeholder="Contoh: SD Negeri 01 Tanjung Samak"
                       />
                     </div>
+
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Diterima di Kelas</label>
+                      <label className="block font-semibold text-slate-700 mb-1">Kelas Awal (Diterima di Kelas)</label>
                       <input
                         type="text"
                         value={editingStudent.acceptedClass || ''}
-                        placeholder="VII"
                         onChange={(e) => setEditingStudent({ ...editingStudent, acceptedClass: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                        placeholder="VII"
                       />
                     </div>
+
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Tanggal Diterima</label>
+                      <label className="block font-semibold text-slate-700 mb-1">Tanggal Diterima / Masuk</label>
                       <input
                         type="text"
                         value={editingStudent.acceptedDate || ''}
-                        placeholder="16 Juni 2026"
                         onChange={(e) => setEditingStudent({ ...editingStudent, acceptedDate: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                        placeholder="Contoh: 16 Juni 2026 atau 17 Juli 2023"
                       />
                     </div>
+
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Nama Wali (Jika Ada)</label>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Angkatan / Tahun Masuk
+                      </label>
                       <input
                         type="text"
-                        value={editingStudent.guardianName || ''}
-                        placeholder="Nama wali peserta didik"
-                        onChange={(e) => setEditingStudent({ ...editingStudent, guardianName: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+                        value={editingStudent.entryYear || ''}
+                        onChange={(e) => setEditingStudent({ ...editingStudent, entryYear: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono tabular-nums"
+                        placeholder={
+                          parseClassroomRank(editingClassroom).grade === 9
+                            ? '2023 (otomatis Kelas IX)'
+                            : 'Contoh: 2026'
+                        }
+                      />
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Kelas IX otomatis menggunakan angkatan 2023 bila dikosongkan.
+                      </p>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Tanggal Keluar / Mutasi / Lulus
+                      </label>
+                      <input
+                        type="text"
+                        value={editingStudent.exitDate || ''}
+                        onChange={(e) => setEditingStudent({ ...editingStudent, exitDate: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                        placeholder="Kosongkan jika masih aktif"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Nomor Ijazah</label>
+                      <input
+                        type="text"
+                        value={editingStudent.diplomaNumber ?? ''}
+                        onChange={(e) => setEditingStudent({ ...editingStudent, diplomaNumber: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono"
+                        placeholder="(Belum Terbit)"
+                      />
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Nilai bawaan: (Belum Terbit)
+                      </p>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Tanggal Kelulusan</label>
+                      <input
+                        type="text"
+                        value={editingStudent.graduationDate || ''}
+                        onChange={(e) => setEditingStudent({ ...editingStudent, graduationDate: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                        placeholder="Contoh: 2 Juni 2026"
                       />
                     </div>
                   </div>
-                </div>
+                )}
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 font-semibold"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-xs"
-                >
-                  Simpan Data Siswa
-                </button>
+              <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
+                <span className="text-[11px] text-slate-500">
+                  {isWaliKelas
+                    ? 'Rombel dan status keaktifan dikelola oleh Administrator.'
+                    : 'Field opsional yang kosong otomatis tampil sebagai "-" di Buku Induk.'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsModalOpen(false)}
+                    className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-xs cursor-pointer"
+                  >
+                    Simpan Data Siswa
+                  </button>
+                </div>
               </div>
             </form>
           </div>

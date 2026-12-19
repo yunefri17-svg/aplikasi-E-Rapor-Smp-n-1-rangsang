@@ -334,7 +334,7 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
         if (val !== null && val !== undefined && val > 0) values.push(val);
       }
 
-      const avg = values.length > 0 ? Math.round((values.reduce((a, b) => a + b, 0) / values.length) * 10) / 10 : null;
+      const avg = values.length > 0 ? Math.round((values.reduce((a, b) => a + b, 0) / values.length) * 100) / 100 : null;
       return {
         label: `${sem.classLabel} ${sem.label}`,
         avg

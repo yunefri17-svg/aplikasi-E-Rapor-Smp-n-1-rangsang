@@ -19,7 +19,12 @@ import {
   mapLevelToNumericCode,
   mapNumericCodeToLevel
 } from '../utils/kokurikulerHelper';
-import { normalizeDateToIso } from '../utils/dateFormat';
+import { formatDisplayDate, normalizeDateToIso } from '../utils/dateFormat';
+import {
+  calculateStudentAge,
+  DEFAULT_DIPLOMA_NUMBER,
+  resolveStudentEntryYear
+} from '../utils/studentAdmissionHelper';
 import {
   hasEnteredNumericScore,
   normalizeAcademicYearValue,
@@ -40,24 +45,48 @@ export const exportStudentsToExcel = (
 ) => {
   const classMap = new Map(classrooms.map((c) => [c.id, c.name]));
 
-  const data = students.map((s, idx) => ({
-    NO: idx + 1,
-    NIS: s.nis,
-    NISN: s.nisn,
-    NAMA_LENGKAP: s.name,
-    JK: s.gender,
-    TEMPAT_LAHIR: s.pob,
-    TANGGAL_LAHIR: s.dob,
-    AGAMA: s.religion,
-    ALAMAT_TINGGAL: s.address,
-    NAMA_AYAH: s.fatherName,
-    NAMA_IBU: s.motherName,
-    PEKERJAAN_AYAH: s.fatherJob,
-    PEKERJAAN_IBU: s.motherJob,
-    NO_HP_ORANGTUA: s.parentPhone,
-    ROMBEL: classMap.get(s.classId) || s.classId,
-    STATUS: s.status
-  }));
+  const data = students.map((s, idx) => {
+    const cls = classrooms.find((c) => c.id === s.classId);
+    const age = calculateStudentAge(s.dob);
+    return {
+      NO: idx + 1,
+      NIS: s.nis,
+      NISN: s.nisn,
+      NIK: s.nik || '',
+      NAMA_LENGKAP: s.name,
+      JK: s.gender,
+      TEMPAT_LAHIR: s.pob,
+      TANGGAL_LAHIR: formatDisplayDate(s.dob),
+      UMUR: age !== null ? age : '',
+      BB_KG: s.bodyWeight ?? '',
+      TB_CM: s.bodyHeight ?? '',
+      AGAMA: s.religion,
+      STATUS_KELUARGA: s.familyStatus || '',
+      ANAK_KE: s.childOrder ?? '',
+      ALAMAT_TINGGAL: s.address,
+      TELP_RUMAH: s.homePhone || '',
+      NAMA_AYAH: s.fatherName,
+      PEKERJAAN_AYAH: s.fatherJob,
+      NAMA_IBU: s.motherName,
+      PEKERJAAN_IBU: s.motherJob,
+      ALAMAT_ORANGTUA: s.parentAddress || '',
+      NO_HP_ORANGTUA: s.parentPhone,
+      NAMA_WALI: s.guardianName || '',
+      PEKERJAAN_WALI: s.guardianJob || '',
+      NO_HP_WALI: s.guardianPhone || '',
+      ALAMAT_WALI: s.guardianAddress || '',
+      ASAL_SEKOLAH: s.previousSchool || '',
+      KELAS_AWAL: s.acceptedClass || '',
+      TANGGAL_DITERIMA: s.acceptedDate || '',
+      ANGKATAN: resolveStudentEntryYear(s, cls),
+      TANGGAL_KELUAR: s.exitDate || '',
+      NOMOR_IJAZAH: s.diplomaNumber || DEFAULT_DIPLOMA_NUMBER,
+      TANGGAL_KELULUSAN: s.graduationDate || '',
+      KETERANGAN: s.notes || '',
+      ROMBEL: classMap.get(s.classId) || s.classId,
+      STATUS: s.status
+    };
+  });
 
   const worksheet = XLSX.utils.json_to_sheet(data);
   const workbook = XLSX.utils.book_new();
@@ -71,34 +100,72 @@ export const downloadStudentImportTemplate = () => {
     {
       NIS: '24710',
       NISN: '0112345678',
+      NIK: '1410011505110001',
       NAMA_LENGKAP: 'Budi Santoso',
       JK: 'L',
       TEMPAT_LAHIR: 'Tanjung Samak',
-      TANGGAL_LAHIR: '2011-05-15',
+      TANGGAL_LAHIR: '15-05-2011',
+      BB_KG: '45',
+      TB_CM: '152',
       AGAMA: 'Islam',
+      STATUS_KELUARGA: 'Anak Kandung',
+      ANAK_KE: '1',
       ALAMAT: 'Jl. Bahari No. 10 Tanjung Samak',
+      TELP_RUMAH: '',
       NAMA_AYAH: 'Samsuri',
-      NAMA_IBU: 'Halimah',
       PEKERJAAN_AYAH: 'Nelayan',
+      NAMA_IBU: 'Halimah',
       PEKERJAAN_IBU: 'Ibu Rumah Tangga',
+      ALAMAT_ORANGTUA: 'Jl. Bahari No. 10 Tanjung Samak',
       NO_HP: '0812-7000-1122',
+      NAMA_WALI: '',
+      PEKERJAAN_WALI: '',
+      NO_HP_WALI: '',
+      ALAMAT_WALI: '',
+      ASAL_SEKOLAH: 'SD Negeri 01 Tanjung Samak',
+      KELAS_AWAL: 'VII',
+      TANGGAL_DITERIMA: '16 Juni 2026',
+      ANGKATAN: '2026',
+      TANGGAL_KELUAR: '',
+      NOMOR_IJAZAH: '(Belum Terbit)',
+      TANGGAL_KELULUSAN: '',
+      KETERANGAN: '',
       KELAS: 'Kelas VII.1',
       STATUS: 'Aktif'
     },
     {
       NIS: '24711',
       NISN: '0119876543',
+      NIK: '1410016009110002',
       NAMA_LENGKAP: 'Nurul Hidayah',
       JK: 'P',
       TEMPAT_LAHIR: 'Selatpanjang',
-      TANGGAL_LAHIR: '2011-09-20',
+      TANGGAL_LAHIR: '20-09-2011',
+      BB_KG: '42',
+      TB_CM: '149',
       AGAMA: 'Islam',
+      STATUS_KELUARGA: 'Anak Kandung',
+      ANAK_KE: '2',
       ALAMAT: 'Jl. Merdeka No. 45',
+      TELP_RUMAH: '',
       NAMA_AYAH: 'Herman',
-      NAMA_IBU: 'Rosnani',
       PEKERJAAN_AYAH: 'Wiraswasta',
+      NAMA_IBU: 'Rosnani',
       PEKERJAAN_IBU: 'Pedagang',
+      ALAMAT_ORANGTUA: 'Jl. Merdeka No. 45',
       NO_HP: '0813-7000-3344',
+      NAMA_WALI: '',
+      PEKERJAAN_WALI: '',
+      NO_HP_WALI: '',
+      ALAMAT_WALI: '',
+      ASAL_SEKOLAH: 'SD Negeri 02 Rangsang',
+      KELAS_AWAL: 'VII',
+      TANGGAL_DITERIMA: '16 Juni 2026',
+      ANGKATAN: '2026',
+      TANGGAL_KELUAR: '',
+      NOMOR_IJAZAH: '(Belum Terbit)',
+      TANGGAL_KELULUSAN: '',
+      KETERANGAN: '',
       KELAS: 'Kelas VII.1',
       STATUS: 'Aktif'
     }
@@ -116,6 +183,16 @@ export interface ParseStudentResult {
   errors: string[];
   totalRows: number;
 }
+
+const pickRowText = (row: Record<string, any>, keys: string[]): string => {
+  for (const key of keys) {
+    const val = row[key];
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      return String(val).trim();
+    }
+  }
+  return '';
+};
 
 export const parseStudentExcelFile = async (file: File, classrooms: Classroom[]): Promise<ParseStudentResult> => {
   return new Promise((resolve, reject) => {
@@ -148,10 +225,10 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
 
         rows.forEach((row, idx) => {
           const rowNum = idx + 2; // header is row 1
-          const nisn = String(row.NISN || row.nisn || '').trim();
-          const name = String(row.NAMA_LENGKAP || row.nama || row.Nama || '').trim();
-          const jk = String(row.JK || row.jk || row.Jenis_Kelamin || 'L').trim().toUpperCase();
-          const rawClassInput = String(row.KELAS || row.kelas || row.Rombel || row.ROMBEL || '').trim().toLowerCase();
+          const nisn = pickRowText(row, ['NISN', 'nisn']);
+          const name = pickRowText(row, ['NAMA_LENGKAP', 'NAMA', 'nama', 'Nama']);
+          const jk = (pickRowText(row, ['JK', 'jk', 'Jenis_Kelamin', 'JENIS_KELAMIN']) || 'L').toUpperCase();
+          const rawClassInput = pickRowText(row, ['KELAS', 'kelas', 'Rombel', 'ROMBEL']).toLowerCase();
 
           if (!name) {
             errors.push(`Baris ${rowNum}: Nama siswa kosong.`);
@@ -173,17 +250,30 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
           }
 
           if (!matchedClassId) {
-            // Fallback to classrooms[0] but log warning
+            // Fallback to classrooms[0]
             matchedClassId = classrooms[0]?.id || 'cls-vii-1';
           }
 
+          const rawStatus = pickRowText(row, ['STATUS', 'status']);
+          const normalizedStatus: Student['status'] =
+            rawStatus === 'Mutasi' || rawStatus === 'Lulus' || rawStatus === 'Keluar'
+              ? rawStatus
+              : 'Aktif';
+
+          const bbVal = pickRowText(row, ['BB_KG', 'BB', 'BERAT_BADAN', 'Berat Badan', 'berat_badan']);
+          const tbVal = pickRowText(row, ['TB_CM', 'TB', 'TINGGI_BADAN', 'Tinggi Badan', 'tinggi_badan']);
+          const rawAcceptedDate = pickRowText(row, ['TANGGAL_DITERIMA', 'TGL_DITERIMA', 'TANGGAL_MASUK', 'TGL_MASUK', 'Tanggal Diterima']);
+          const rawExitDate = pickRowText(row, ['TANGGAL_KELUAR', 'TGL_KELUAR', 'TANGGAL_MUTASI', 'Tanggal Keluar']);
+          const rawGradDate = pickRowText(row, ['TANGGAL_KELULUSAN', 'TGL_LULUS', 'TGL_KELULUSAN', 'Tanggal Kelulusan']);
+
           validStudents.push({
             id: `std-imp-${Date.now()}-${idx}`,
-            nis: String(row.NIS || row.nis || Math.floor(10000 + Math.random() * 90000)),
+            nis: pickRowText(row, ['NIS', 'nis']) || String(Math.floor(10000 + Math.random() * 90000)),
             nisn: nisn,
+            nik: pickRowText(row, ['NIK', 'nik', 'Nik', 'NO_NIK', 'no_nik']),
             name: name,
-            gender: jk === 'P' ? 'P' : 'L',
-            pob: String(row.TEMPAT_LAHIR || row.tempat_lahir || 'Tanjung Samak'),
+            gender: jk.startsWith('P') ? 'P' : 'L',
+            pob: pickRowText(row, ['TEMPAT_LAHIR', 'tempat_lahir', 'Tempat Lahir']) || 'Tanjung Samak',
             dob:
               normalizeDateToIso(
                 row.TANGGAL_LAHIR ??
@@ -192,15 +282,33 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
                   row.TGL_LAHIR ??
                   row.tgl_lahir
               ) || '2011-01-01',
-            religion: (row.AGAMA || 'Islam') as any,
-            address: String(row.ALAMAT || row.alamat || 'Kecamatan Rangsang'),
-            fatherName: String(row.NAMA_AYAH || row.ayah || '-'),
-            motherName: String(row.NAMA_IBU || row.ibu || '-'),
-            fatherJob: String(row.PEKERJAAN_AYAH || '-'),
-            motherJob: String(row.PEKERJAAN_IBU || '-'),
-            parentPhone: String(row.NO_HP || row.no_hp || '-'),
+            religion: (pickRowText(row, ['AGAMA', 'agama', 'Agama']) || 'Islam') as Student['religion'],
+            address: pickRowText(row, ['ALAMAT_TINGGAL', 'ALAMAT', 'alamat', 'Alamat']) || 'Kecamatan Rangsang',
+            homePhone: pickRowText(row, ['TELP_RUMAH', 'NO_TELP_RUMAH', 'telp_rumah']),
+            familyStatus: pickRowText(row, ['STATUS_KELUARGA', 'STATUS_DLM_KELUARGA', 'status_keluarga']),
+            childOrder: pickRowText(row, ['ANAK_KE', 'anak_ke', 'Anak Ke-']),
+            bodyWeight: bbVal,
+            bodyHeight: tbVal,
+            fatherName: pickRowText(row, ['NAMA_AYAH', 'ayah', 'Nama Ayah']) || '-',
+            motherName: pickRowText(row, ['NAMA_IBU', 'ibu', 'Nama Ibu']) || '-',
+            fatherJob: pickRowText(row, ['PEKERJAAN_AYAH', 'pekerjaan_ayah', 'Pekerjaan Ayah']) || '-',
+            motherJob: pickRowText(row, ['PEKERJAAN_IBU', 'pekerjaan_ibu', 'Pekerjaan Ibu']) || '-',
+            parentAddress: pickRowText(row, ['ALAMAT_ORANGTUA', 'alamat_orangtua']),
+            parentPhone: pickRowText(row, ['NO_HP_ORANGTUA', 'NO_HP', 'no_hp', 'No HP']) || '-',
+            guardianName: pickRowText(row, ['NAMA_WALI', 'nama_wali', 'Nama Wali']),
+            guardianJob: pickRowText(row, ['PEKERJAAN_WALI', 'pekerjaan_wali', 'Pekerjaan Wali']),
+            guardianPhone: pickRowText(row, ['NO_HP_WALI', 'no_hp_wali', 'No HP Wali']),
+            guardianAddress: pickRowText(row, ['ALAMAT_WALI', 'alamat_wali', 'Alamat Wali']),
+            previousSchool: pickRowText(row, ['ASAL_SEKOLAH', 'SEKOLAH_ASAL', 'asal_sekolah', 'Asal Sekolah']),
+            acceptedClass: pickRowText(row, ['KELAS_AWAL', 'DITERIMA_DI_KELAS', 'kelas_awal']),
+            acceptedDate: rawAcceptedDate,
+            entryYear: pickRowText(row, ['ANGKATAN', 'TAHUN_MASUK', 'angkatan']),
+            exitDate: rawExitDate,
+            diplomaNumber: pickRowText(row, ['NOMOR_IJAZAH', 'NO_IJAZAH', 'nomor_ijazah']) || DEFAULT_DIPLOMA_NUMBER,
+            graduationDate: rawGradDate,
+            notes: pickRowText(row, ['KETERANGAN', 'CATATAN', 'keterangan']),
             classId: matchedClassId,
-            status: 'Aktif'
+            status: normalizedStatus
           });
         });
 
@@ -1136,6 +1244,15 @@ export const exportSemester1to6Excel = (
   });
 
   const ws = XLSX.utils.aoa_to_sheet(rows);
+  const range1 = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+  for (let r = 1; r <= range1.e.r; r++) {
+    for (let c = 4; c <= 10; c++) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      if (ws[addr] && ws[addr].t === 'n') {
+        ws[addr].z = '0.00';
+      }
+    }
+  }
   ws['!cols'] = [
     { wch: 5 },
     { wch: 12 },
@@ -1373,6 +1490,15 @@ export const exportSemesterMatrixExcel = (params: {
   });
 
   const ws = XLSX.utils.aoa_to_sheet(rows);
+  const range2 = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+  for (let r = 1; r <= range2.e.r; r++) {
+    for (let c = 5; c <= 5 + mappedDefs.length; c++) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      if (ws[addr] && ws[addr].t === 'n') {
+        ws[addr].z = '0.00';
+      }
+    }
+  }
   ws['!cols'] = [
     { wch: 5 },
     { wch: 12 },

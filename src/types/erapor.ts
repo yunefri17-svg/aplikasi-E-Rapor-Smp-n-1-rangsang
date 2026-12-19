@@ -158,6 +158,7 @@ export interface Student {
   id: string;
   nis: string;
   nisn: string;
+  nik?: string; // Nomor Induk Kependudukan (16 digit)
   name: string;
   gender: 'L' | 'P';
   pob: string; // Place of birth
@@ -184,6 +185,12 @@ export interface Student {
   guardianPhone?: string; // Nomor telepon wali
   guardianJob?: string; // Pekerjaan wali
   photoUrl?: string; // Pas foto siswa
+  // Fisik & Angkatan
+  bodyWeight?: number | string; // Berat Badan / BB (kg)
+  bodyHeight?: number | string; // Tinggi Badan / TB (cm)
+  entryYear?: string; // Angkatan / Tahun Masuk (default kelas IX = 2023)
+  exitDate?: string; // Tanggal keluar / mutasi / lulus
+  notes?: string; // Keterangan singkat tambahan
   // Kelulusan, Ijazah & Nilai Ujian Sekolah (US)
   diplomaNumber?: string; // Nomor Ijazah siswa
   graduationDate?: string; // Tanggal kelulusan spesifik siswa

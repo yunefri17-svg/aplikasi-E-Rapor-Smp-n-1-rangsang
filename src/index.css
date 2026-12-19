@@ -53,4 +53,45 @@
     page-break-after: always;
     break-after: page;
   }
+
+  .buku-induk-print-root {
+    background: #ffffff !important;
+    color: #000000 !important;
+    color-scheme: light !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .buku-induk-sheet {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .buku-induk-page-break {
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .buku-induk-print-root > .buku-induk-page-break:last-child,
+  .buku-induk-print-root > div:last-child > .buku-induk-page-break:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
 }
+
+.buku-induk-paper-light {
+  background-color: #ffffff;
+  color: #0f172a;
+  color-scheme: light;
+}
+
