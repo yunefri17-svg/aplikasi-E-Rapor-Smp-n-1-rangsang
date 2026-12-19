@@ -7,8 +7,13 @@ import {
   Save,
   Search,
   RotateCcw,
-  AlertCircle
+  AlertCircle,
+  AlertTriangle
 } from 'lucide-react';
+import {
+  checkStudentIdentityConsistency,
+  findDuplicateNisnStudent
+} from '../../utils/dataValidationHelper';
 import { Classroom, Student, User } from '../../types/erapor';
 import { formatDisplayDate } from '../../utils/dateFormat';
 import {
@@ -125,6 +130,26 @@ export const SpmbRegistrationAndPlacementTab: React.FC<SpmbRegistrationAndPlacem
   const targetRooms = useMemo(() => resolveGrade7TargetClassrooms(classrooms), [classrooms]);
   const liveAge = useMemo(() => calculateStudentAge(form.dob), [form.dob]);
 
+  const duplicateNisnMatch = useMemo(
+    () => findDuplicateNisnStudent(form.nisn, students, classrooms),
+    [form.nisn, students, classrooms]
+  );
+
+  const identityCheck = useMemo(
+    () =>
+      checkStudentIdentityConsistency(
+        {
+          nisn: form.nisn,
+          dob: form.dob,
+          fatherName: form.fatherName,
+          motherName: form.motherName,
+          guardianName: form.guardianName
+        },
+        form.dob
+      ),
+    [form.nisn, form.dob, form.fatherName, form.motherName, form.guardianName]
+  );
+
   // Existing students in VII-1..VII-3 (excluding SPMB 2027 candidates so we know baseline occupancy if any)
   const spmbStudents = useMemo(() => {
     return students
@@ -235,11 +260,11 @@ export const SpmbRegistrationAndPlacementTab: React.FC<SpmbRegistrationAndPlacem
       showTempNotice('error', 'NISN dan Nama Lengkap siswa wajib diisi.');
       return;
     }
-    const duplicate = students.find((s) => (s.nisn || '').trim() === cleanNisn);
+    const duplicate = findDuplicateNisnStudent(cleanNisn, students, classrooms);
     if (duplicate) {
       showTempNotice(
         'error',
-        `NISN ${cleanNisn} sudah terdaftar atas nama ${duplicate.name}. Periksa menu Data Siswa.`
+        `NISN ${cleanNisn} sudah terdaftar atas nama ${duplicate.student.name} (${duplicate.classLabel}). Pendaftaran ganda dicegah.`
       );
       return;
     }
@@ -425,6 +450,28 @@ export const SpmbRegistrationAndPlacementTab: React.FC<SpmbRegistrationAndPlacem
             <span>{notice.text}</span>
           </div>
         )}
+
+        {duplicateNisnMatch && (
+          <div className="px-3.5 py-2.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-800 text-xs font-semibold flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>
+              NISN {form.nisn.trim()} sudah terdaftar atas nama <strong>{duplicateNisnMatch.student.name}</strong> ({duplicateNisnMatch.classLabel}). Pendaftaran tidak dapat disimpan sebelum NISN diperbaiki.
+            </span>
+          </div>
+        )}
+
+        {(form.nisn.trim() || form.dob || form.fatherName || form.motherName || form.guardianName) &&
+          identityCheck.hasWarnings && (
+            <div className="px-3.5 py-2.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-900 text-[11px] flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="font-bold">Catatan Konsistensi Identitas:</div>
+                {identityCheck.warningMessages.map((msg, i) => (
+                  <div key={i}>• {msg}</div>
+                ))}
+              </div>
+            </div>
+          )}
 
         <form onSubmit={handleSubmitRegistration} className="space-y-6 text-xs">
           {/* Sub-group A: Identitas & Fisik */}
@@ -795,8 +842,8 @@ export const SpmbRegistrationAndPlacementTab: React.FC<SpmbRegistrationAndPlacem
             </button>
             <button
               type="submit"
-              disabled={!isAdmin}
-              className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+              disabled={!isAdmin || Boolean(duplicateNisnMatch)}
+              className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <UserPlus className="w-4 h-4" />
               Simpan Pendaftar ke Data Siswa

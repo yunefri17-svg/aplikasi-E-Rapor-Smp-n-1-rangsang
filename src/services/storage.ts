@@ -32,7 +32,8 @@ import {
   KokurikulerScore,
   KokurikulerDescription,
   AssessmentPolicyConfig,
-  DailyAssessmentRecord
+  DailyAssessmentRecord,
+  GraduationSnapshot
 } from '../types/erapor';
 import {
   initialSchoolProfile,
@@ -129,6 +130,7 @@ export interface AppDatabase {
   kokurikulerScores: KokurikulerScore[];
   kokurikulerDescriptions: KokurikulerDescription[];
   dailyAssessments?: DailyAssessmentRecord[];
+  graduationSnapshots?: GraduationSnapshot[];
   assessmentPolicy?: AssessmentPolicyConfig;
 }
 
@@ -341,6 +343,7 @@ export const loadDatabase = (): AppDatabase => {
         dailyAssessments: Array.isArray(emergencyScores?.dailyAssessments)
           ? emergencyScores.dailyAssessments
           : [],
+        graduationSnapshots: [],
         assessmentPolicy: DEFAULT_ASSESSMENT_POLICY
       };
       saveDatabase(initialDb);
@@ -517,6 +520,9 @@ export const loadDatabase = (): AppDatabase => {
             : Array.isArray(emergencyFallback?.dailyAssessments)
             ? emergencyFallback.dailyAssessments
             : [],
+        graduationSnapshots: Array.isArray(parsed.graduationSnapshots)
+          ? parsed.graduationSnapshots
+          : [],
         assessmentPolicy: normalizeAssessmentPolicy(parsed.assessmentPolicy)
       })
     );
@@ -564,6 +570,7 @@ export const loadDatabase = (): AppDatabase => {
       kokurikulerScores: [],
       kokurikulerDescriptions: [],
       dailyAssessments: [],
+      graduationSnapshots: [],
       assessmentPolicy: DEFAULT_ASSESSMENT_POLICY
     };
   }
@@ -914,6 +921,9 @@ export const normalizeRestoredDatabase = (parsed: any): AppDatabase => {
           : []
       ),
       dailyAssessments: stampMissingUpdatedAt(Array.isArray(parsed?.dailyAssessments) ? parsed.dailyAssessments : []),
+      graduationSnapshots: stampMissingUpdatedAt(
+        Array.isArray(parsed?.graduationSnapshots) ? parsed.graduationSnapshots : []
+      ),
       assessmentPolicy: normalizedPolicy
     })
   );

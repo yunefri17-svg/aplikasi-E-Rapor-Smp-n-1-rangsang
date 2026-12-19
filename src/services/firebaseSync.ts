@@ -54,6 +54,7 @@ import {
   AssessmentPolicyConfig,
   SummativeAssessmentPlan,
   DailyAssessmentRecord,
+  GraduationSnapshot,
   SaveOperationResult
 } from '../types/erapor';
 import { sanitizeUserForPublicProfile } from './authService';
@@ -1330,6 +1331,15 @@ export async function syncAllToFirestore(
         }));
       await commitInBatches(phOps, 'Mengunggah data Penilaian Harian', false);
     }
+    if (Array.isArray(dbData.graduationSnapshots) && dbData.graduationSnapshots.length > 0) {
+      const snapOps = dbData.graduationSnapshots
+        .filter((rec) => rec && rec.id)
+        .map((rec) => ({
+          ref: doc(db, 'application_settings', sanitizeDocId(rec.id)),
+          data: { ...rec, docType: 'graduation_snapshot' as const }
+        }));
+      await commitInBatches(snapOps, 'Mengunggah snapshot arsip kelulusan', false);
+    }
     totalCount += 1;
 
     updateSyncState({
@@ -1736,6 +1746,7 @@ export async function fetchFromFirestoreCacheOnly(): Promise<Partial<AppDatabase
       assessmentPolicyDoc,
       descriptionBankDoc,
       dailyAssessmentsSnap,
+      graduationSnapshotsSnap,
       kokurikulerGroupsSnap,
       kokurikulerActivitiesSnap,
       kokurikulerScoresSnap,
@@ -1768,6 +1779,7 @@ export async function fetchFromFirestoreCacheOnly(): Promise<Partial<AppDatabase
       getDocFromCache(doc(db, 'application_settings', 'assessment_policy')).catch(() => null),
       getDocFromCache(doc(db, 'application_settings', 'description_bank')).catch(() => null),
       getDocsFromCache(query(collection(db, 'application_settings'), where('docType', '==', 'penilaian_harian'))).catch(() => null),
+      getDocsFromCache(query(collection(db, 'application_settings'), where('docType', '==', 'graduation_snapshot'))).catch(() => null),
       getDocsFromCache(collection(db, 'kokurikuler_groups')).catch(() => null),
       getDocsFromCache(collection(db, 'kokurikuler_activities')).catch(() => null),
       getDocsFromCache(collection(db, 'kokurikuler_scores')).catch(() => null),
@@ -1850,6 +1862,13 @@ export async function fetchFromFirestoreCacheOnly(): Promise<Partial<AppDatabase
         ? {
             dailyAssessments: dailyAssessmentsSnap.docs
               .map((d) => d.data() as DailyAssessmentRecord)
+              .filter((r) => Boolean(r && r.id))
+          }
+        : {}),
+      ...(graduationSnapshotsSnap && !graduationSnapshotsSnap.empty
+        ? {
+            graduationSnapshots: graduationSnapshotsSnap.docs
+              .map((d) => d.data() as GraduationSnapshot)
               .filter((r) => Boolean(r && r.id))
           }
         : {}),
@@ -2049,6 +2068,7 @@ export async function fetchFromFirestoreDetailed(
       chaptersRes,
       summativePlansRes,
       dailyAssessmentsRes,
+      graduationSnapshotsRes,
       academicYearsRes,
       studentMutationsRes,
       studentAchievementsRes,
@@ -2087,6 +2107,9 @@ export async function fetchFromFirestoreDetailed(
         skipOperationalFetch
           ? skippedRes()
           : safeQuery(getDocs(query(collection(db, 'application_settings'), where('docType', '==', 'penilaian_harian')))),
+        skipMasterFetch
+          ? skippedRes()
+          : safeQuery(getDocs(query(collection(db, 'application_settings'), where('docType', '==', 'graduation_snapshot')))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'academic_years'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'student_mutations'))),
         skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'student_achievements'))),
@@ -2126,6 +2149,7 @@ export async function fetchFromFirestoreDetailed(
       chaptersRes,
       summativePlansRes,
       dailyAssessmentsRes,
+      graduationSnapshotsRes,
       academicYearsRes,
       studentMutationsRes,
       studentAchievementsRes,
@@ -2360,6 +2384,13 @@ export async function fetchFromFirestoreDetailed(
         ? {
             dailyAssessments: dailyAssessmentsRes.value.docs
               .map((d) => d.data() as DailyAssessmentRecord)
+              .filter((r) => Boolean(r && r.id))
+          }
+        : {}),
+      ...(graduationSnapshotsRes.ok && graduationSnapshotsRes.value
+        ? {
+            graduationSnapshots: graduationSnapshotsRes.value.docs
+              .map((d) => d.data() as GraduationSnapshot)
               .filter((r) => Boolean(r && r.id))
           }
         : {}),
@@ -2796,6 +2827,7 @@ export interface FirestoreRealtimePayload {
   descriptionBank?: SubjectDescriptionBank[];
   assessmentPolicy?: AssessmentPolicyConfig;
   dailyAssessments?: DailyAssessmentRecord[];
+  graduationSnapshots?: GraduationSnapshot[];
   removedDocIds?: Record<string, string[]>;
 }
 
@@ -3564,3 +3596,73 @@ export async function saveDailyAssessmentRecordDirect(
   }
 }
 
+/**
+ * Direct full-document save for a GraduationSnapshot (Snapshot Arsip Kelulusan)
+ * stored under application_settings/grad_snapshot_<cohortKey>.
+ */
+export async function saveGraduationSnapshotDirect(
+  snapshot: GraduationSnapshot
+): Promise<SaveOperationResult<GraduationSnapshot>> {
+  if (isWriteQuotaExhausted) {
+    queuePendingSyncDocs('application_settings', [snapshot.id]);
+    return {
+      success: false,
+      savedToServer: false,
+      status: 'LOCAL_ONLY_QUOTA',
+      count: 0,
+      quotaExceeded: true,
+      message:
+        'Kuota simpan Cloud harian tercapai. Snapshot Kelulusan tersimpan aman di browser & akan ikut pada Backup .json.'
+    };
+  }
+  try {
+    await ensureFirebaseAuth();
+    const docId = sanitizeDocId(snapshot.id);
+    const payload: GraduationSnapshot = {
+      ...snapshot,
+      docType: 'graduation_snapshot'
+    };
+    await withTimeout(
+      setDoc(doc(db, 'application_settings', docId), cleanForFirestore(payload)),
+      15000
+    );
+    clearPendingSyncDocs('application_settings', [snapshot.id]);
+    bumpCloudAppStateMeta({ masterUpdated: true });
+    const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    updateSyncState({
+      status: 'synced',
+      lastSyncTime: nowStr,
+      message: `Snapshot Arsip Kelulusan ${snapshot.label} berhasil disinkronkan (${nowStr})`
+    });
+    return {
+      success: true,
+      savedToServer: true,
+      status: 'SAVED_SERVER',
+      count: 1,
+      message: `Snapshot Arsip Kelulusan ${snapshot.label} tersimpan di server Firestore (${nowStr}).`,
+      timestamp: new Date().toISOString()
+    };
+  } catch (err: any) {
+    if (isQuotaExceededError(err)) {
+      await markQuotaExceeded(err?.message);
+      return {
+        success: false,
+        savedToServer: false,
+        status: 'LOCAL_ONLY_QUOTA',
+        count: 0,
+        quotaExceeded: true,
+        message: 'Kuota simpan Cloud harian tercapai. Snapshot tersimpan aman di browser.',
+        error: err?.message
+      };
+    }
+    const errMsg = err?.message || String(err);
+    return {
+      success: false,
+      savedToServer: false,
+      status: 'FAILED_SERVER',
+      count: 0,
+      message: `Gagal menyimpan Snapshot Kelulusan ke Cloud: ${errMsg}`,
+      error: errMsg
+    };
+  }
+}

@@ -18,6 +18,7 @@ import {
   exportStudentsToExcel,
   ParseStudentResult
 } from '../services/excelService';
+import { findDuplicateNisnStudent } from '../utils/dataValidationHelper';
 
 interface ImporEksporDapodikViewProps {
   students: Student[];
@@ -41,7 +42,9 @@ export const ImporEksporDapodikView: React.FC<ImporEksporDapodikViewProps> = ({
   const [parseResult, setParseResult] = useState<ParseStudentResult | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [importSuccessCount, setImportSuccessCount] = useState<number | null>(null);
+  const [inlineNotice, setInlineNotice] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
   const [fileName, setFileName] = useState<string>('');
+  const [skippedDuplicateMessages, setSkippedDuplicateMessages] = useState<string[]>([]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -51,12 +54,35 @@ export const ImporEksporDapodikView: React.FC<ImporEksporDapodikViewProps> = ({
     setIsProcessing(true);
     setParseResult(null);
     setImportSuccessCount(null);
+    setInlineNotice(null);
+    setSkippedDuplicateMessages([]);
 
     try {
       const result = await parseStudentExcelFile(file, classrooms);
-      setParseResult(result);
+      const dupMessages: string[] = [];
+      const nonDuplicateStudents: Partial<Student>[] = [];
+
+      result.validStudents.forEach((partial) => {
+        const dup = findDuplicateNisnStudent(partial.nisn, students, classrooms);
+        if (dup) {
+          dupMessages.push(
+            `NISN ${partial.nisn} (${partial.name}) sudah terdaftar atas nama ${dup.student.name} (${dup.classLabel}) — dilewati.`
+          );
+          return;
+        }
+        nonDuplicateStudents.push(partial);
+      });
+
+      setSkippedDuplicateMessages(dupMessages);
+      setParseResult({
+        ...result,
+        validStudents: nonDuplicateStudents
+      });
     } catch (err: any) {
-      alert(`Gagal memproses file: ${err.message}`);
+      setInlineNotice({
+        type: 'error',
+        text: `Gagal memproses file: ${err?.message || err}`
+      });
     } finally {
       setIsProcessing(false);
     }
@@ -65,17 +91,24 @@ export const ImporEksporDapodikView: React.FC<ImporEksporDapodikViewProps> = ({
   const handleApplyImport = () => {
     if (!parseResult || parseResult.validStudents.length === 0) return;
 
-    // Check existing NISNs to detect duplicates
-    const existingNisns = new Set(students.map((s) => s.nisn));
     const finalNewStudents: Student[] = [];
+    const runtimeDups: string[] = [];
 
     parseResult.validStudents.forEach((partial) => {
-      if (!existingNisns.has(partial.nisn!)) {
-        finalNewStudents.push(partial as Student);
+      const dup = findDuplicateNisnStudent(partial.nisn, students, classrooms);
+      if (dup) {
+        runtimeDups.push(
+          `NISN ${partial.nisn} (${partial.name}) sudah terdaftar atas nama ${dup.student.name} (${dup.classLabel}).`
+        );
+        return;
       }
+      finalNewStudents.push(partial as Student);
     });
 
-    onImportStudents(finalNewStudents);
+    if (finalNewStudents.length > 0) {
+      onImportStudents(finalNewStudents);
+    }
+    setSkippedDuplicateMessages(runtimeDups);
     setImportSuccessCount(finalNewStudents.length);
     setParseResult(null);
   };
@@ -155,6 +188,19 @@ export const ImporEksporDapodikView: React.FC<ImporEksporDapodikViewProps> = ({
             </div>
           )}
 
+          {inlineNotice && (
+            <div
+              className={`p-3 rounded-xl border text-xs flex items-center gap-2 font-medium ${
+                inlineNotice.type === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : 'bg-blue-50 border-blue-200 text-blue-800'
+              }`}
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{inlineNotice.text}</span>
+            </div>
+          )}
+
           {importSuccessCount !== null && (
             <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center gap-2 font-medium">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
@@ -162,11 +208,23 @@ export const ImporEksporDapodikView: React.FC<ImporEksporDapodikViewProps> = ({
             </div>
           )}
 
+          {skippedDuplicateMessages.length > 0 && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl max-h-36 overflow-y-auto text-[11px] text-rose-800 space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+                Deteksi Duplikasi NISN ({skippedDuplicateMessages.length} baris dicegah):
+              </div>
+              {skippedDuplicateMessages.map((msg, i) => (
+                <div key={i}>&bull; {msg}</div>
+              ))}
+            </div>
+          )}
+
           {parseResult && (
             <div className="space-y-3 pt-2">
-              <div className="flex items-center justify-between text-xs font-bold">
-                <span className="text-emerald-700">Valid: {parseResult.validStudents.length} baris</span>
-                <span className="text-rose-600">Gagal/Error: {parseResult.errors.length} baris</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+                <span className="text-emerald-700">Siap Impor: {parseResult.validStudents.length} baris</span>
+                <span className="text-rose-600">Gagal/Duplikat: {parseResult.errors.length + skippedDuplicateMessages.length} baris</span>
               </div>
 
               {parseResult.errors.length > 0 && (
@@ -174,6 +232,18 @@ export const ImporEksporDapodikView: React.FC<ImporEksporDapodikViewProps> = ({
                   <div className="font-bold">Laporan Kesalahan Baris:</div>
                   {parseResult.errors.map((err, i) => (
                     <div key={i}>&bull; {err}</div>
+                  ))}
+                </div>
+              )}
+
+              {parseResult.warnings && parseResult.warnings.length > 0 && (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl max-h-36 overflow-y-auto text-[11px] text-amber-900 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                    Peringatan Konsistensi Identitas ({parseResult.warnings.length}):
+                  </div>
+                  {parseResult.warnings.map((w, i) => (
+                    <div key={i}>&bull; {w}</div>
                   ))}
                 </div>
               )}
@@ -216,7 +286,10 @@ export const ImporEksporDapodikView: React.FC<ImporEksporDapodikViewProps> = ({
 
             <button
               onClick={() => {
-                alert(`Ekspor ${teachers.length} Data Guru & GTK siap diunduh.`);
+                setInlineNotice({
+                  type: 'info',
+                  text: `Data ${teachers.length} Guru & GTK siap diekspor dari menu Manajemen PTK.`
+                });
               }}
               className="w-full p-3 rounded-xl border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/40 text-left transition flex items-center justify-between text-xs"
             >
@@ -229,7 +302,10 @@ export const ImporEksporDapodikView: React.FC<ImporEksporDapodikViewProps> = ({
 
             <button
               onClick={() => {
-                alert(`Ekspor ${scores.length} Riwayat Nilai Akhir siap diunduh.`);
+                setInlineNotice({
+                  type: 'info',
+                  text: `Data ${scores.length} Riwayat Nilai Akhir siap diekspor dari menu Pengolahan Nilai.`
+                });
               }}
               className="w-full p-3 rounded-xl border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/40 text-left transition flex items-center justify-between text-xs"
             >

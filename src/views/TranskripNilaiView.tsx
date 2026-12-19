@@ -6,7 +6,8 @@ import {
   AssessmentScore,
   SchoolProfile,
   User,
-  HomeroomNote
+  HomeroomNote,
+  GraduationSnapshot
 } from '../types/erapor';
 import {
   FileSpreadsheet,
@@ -27,8 +28,20 @@ import {
   Loader2,
   Info,
   FileText,
+  Lock,
   X
 } from 'lucide-react';
+import {
+  evaluateStudentScoreCompleteness,
+  validateNumericScoreInput
+} from '../utils/dataValidationHelper';
+import { resolveEffectiveGraduationDocSource } from '../utils/graduationSnapshotHelper';
+import {
+  BulkPrintWarningModal,
+  GraduationSnapshotPanel,
+  IncompleteStudentWarningItem,
+  ScoreCompletenessBadge
+} from '../components/common/ScoreValidationWidgets';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortStudentsAlphabetically } from '../utils/studentSort';
 import { formatDisplayDate } from '../utils/dateFormat';
@@ -62,9 +75,12 @@ interface TranskripNilaiViewProps {
   subjects: Subject[];
   scores: AssessmentScore[];
   homeroomNotes: HomeroomNote[];
+  graduationSnapshots?: GraduationSnapshot[];
   currentUser: User;
   onSaveScores?: (newScores: AssessmentScore[]) => void;
   onUpdateSchoolSettings?: (updated: Partial<SchoolProfile>) => void;
+  onLockGraduationSnapshot?: (snapshot: GraduationSnapshot) => void;
+  onUnlockGraduationSnapshot?: (snapshotId: string) => void;
   onNavigate?: (menuId: string) => void;
 }
 
@@ -74,9 +90,12 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
   classrooms,
   subjects,
   scores,
+  graduationSnapshots = [],
   currentUser,
   onSaveScores,
   onUpdateSchoolSettings,
+  onLockGraduationSnapshot,
+  onUnlockGraduationSnapshot,
   onNavigate
 }) => {
   const [search, setSearch] = useState('');
@@ -87,12 +106,14 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
   // Edit mode & manual S1-S6 override states
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
   const [manualScores, setManualScores] = useState<Record<string, (number | null)[]>>({});
+  const [rangeWarningText, setRangeWarningText] = useState<string | null>(null);
   const [saveSuccessToast, setSaveSuccessToast] = useState(false);
   const [autoFillModalOpen, setAutoFillModalOpen] = useState(false);
   const [autoFillTargetScore, setAutoFillTargetScore] = useState<number>(80);
   const [activeTab, setActiveTab] = useState<'official' | 'elective'>('official');
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingBatchPdf, setIsExportingBatchPdf] = useState(false);
+  const [showBulkPrintWarning, setShowBulkPrintWarning] = useState(false);
   const [showSourceBreakdown, setShowSourceBreakdown] = useState(false);
 
   // Inline Pengaturan Transkrip Nilai state
@@ -285,17 +306,92 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
     setManualScores(initialMap);
   }, [currentStudent, scores, sortedSubjectsList, classrooms, currentClass, school.activeAcademicYear]);
 
-  // Compute Official 11-Subject Transcript using active formula
-  const officialComputation = useMemo(() => {
-    return computeStudentTranscript({
+  // Resolve locked snapshot (if alumni cohort is locked)
+  const docSource = useMemo(() => {
+    return resolveEffectiveGraduationDocSource({
       student: currentStudent,
       school,
       subjects,
       scores,
       classrooms,
-      manualScoresOverride: isEditMode ? manualScores : undefined
+      orderIndex: currentStudentOrderIndex,
+      snapshots: graduationSnapshots
     });
-  }, [currentStudent, school, subjects, scores, classrooms, isEditMode, manualScores]);
+  }, [currentStudent, school, subjects, scores, classrooms, currentStudentOrderIndex, graduationSnapshots]);
+
+  const effectiveSchool = docSource.effectiveSchool;
+
+  useEffect(() => {
+    if (docSource.isLocked && isEditMode) {
+      setIsEditMode(false);
+    }
+  }, [docSource.isLocked, isEditMode]);
+
+  const completenessByStudentId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateStudentScoreCompleteness>>();
+    filteredStudents.forEach((std) => {
+      map.set(
+        std.id,
+        evaluateStudentScoreCompleteness({
+          student: std,
+          school,
+          subjects,
+          scores,
+          classrooms
+        })
+      );
+    });
+    return map;
+  }, [filteredStudents, school, subjects, scores, classrooms]);
+
+  const currentStudentCompleteness = useMemo(() => {
+    if (!currentStudent) return null;
+    return (
+      completenessByStudentId.get(currentStudent.id) ||
+      evaluateStudentScoreCompleteness({
+        student: currentStudent,
+        school: effectiveSchool,
+        subjects,
+        scores,
+        classrooms
+      })
+    );
+  }, [currentStudent, completenessByStudentId, effectiveSchool, subjects, scores, classrooms]);
+
+  const incompleteBatchItems: IncompleteStudentWarningItem[] = useMemo(() => {
+    return filteredStudents
+      .map((std) => {
+        const snapSrc = resolveEffectiveGraduationDocSource({
+          student: std,
+          school,
+          subjects,
+          scores,
+          classrooms,
+          snapshots: graduationSnapshots
+        });
+        if (snapSrc.isLocked) return null;
+        const comp = completenessByStudentId.get(std.id);
+        if (!comp || !comp.hasAnyIssue) return null;
+        const cls = classrooms.find((c) => c.id === std.classId);
+        return { student: std, classLabel: cls?.name || '-', completeness: comp };
+      })
+      .filter((item): item is IncompleteStudentWarningItem => item !== null);
+  }, [filteredStudents, completenessByStudentId, classrooms, school, subjects, scores, graduationSnapshots]);
+
+  // Compute Official 11-Subject Transcript using active formula or locked snapshot
+  const officialComputation = useMemo(() => {
+    if (isEditMode && !docSource.isLocked) {
+      return computeStudentTranscript({
+        student: currentStudent,
+        school,
+        subjects,
+        scores,
+        classrooms,
+        manualScoresOverride: manualScores
+      });
+    }
+    return docSource.computation;
+  }, [isEditMode, docSource, currentStudent, school, subjects, scores, classrooms, manualScores]);
 
   // Editable matrix rows mapped to canonical subject IDs
   const transcriptMatrix = useMemo(() => {
@@ -343,8 +439,15 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
   }, [transcriptMatrix, semesterDefinitions, selectedSubjectForChart]);
 
   const handleScoreChange = (subjectId: string, semIndex: number, valStr: string) => {
-    const parsed = parseFloat(valStr.replace(',', '.'));
-    const val = valStr === '' || !Number.isFinite(parsed) ? null : Math.min(100, Math.max(0, parsed));
+    const check = validateNumericScoreInput(valStr);
+    if (!check.valid) {
+      setRangeWarningText(
+        check.error || 'Nilai harus berupa angka valid pada rentang 0–100.'
+      );
+      return;
+    }
+    setRangeWarningText(null);
+    const val = check.value;
     setManualScores((prev) => {
       const currentArr = prev[subjectId] ? [...prev[subjectId]] : [null, null, null, null, null, null];
       currentArr[semIndex] = val;
@@ -469,15 +572,17 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
         subjects,
         scores,
         orderIndex: currentStudentOrderIndex,
-        computationOverride: officialComputation
+        computationOverride: isEditMode && !docSource.isLocked ? officialComputation : undefined,
+        graduationSnapshots
       });
     } finally {
       setIsExportingPdf(false);
     }
   };
 
-  const handleDownloadBatchOfficialPDF = async () => {
+  const executeBatchDownloadOfficialPDF = async () => {
     if (filteredStudents.length === 0) return;
+    setShowBulkPrintWarning(false);
     setIsExportingBatchPdf(true);
     try {
       const targetClassroom =
@@ -487,11 +592,21 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
         classroom: targetClassroom,
         classrooms,
         subjects,
-        scores
+        scores,
+        graduationSnapshots
       });
     } finally {
       setIsExportingBatchPdf(false);
     }
+  };
+
+  const handleDownloadBatchOfficialPDF = () => {
+    if (filteredStudents.length === 0) return;
+    if (incompleteBatchItems.length > 0) {
+      setShowBulkPrintWarning(true);
+      return;
+    }
+    void executeBatchDownloadOfficialPDF();
   };
 
   const handleDownloadElectivePDF = () => {
@@ -510,21 +625,11 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
   };
 
   // Resolved Official Transcript metadata matching TN.png
-  const documentNumber = useMemo(() => {
-    return formatTranscriptDocumentNumber(
-      school.transcriptNumberFormat,
-      currentStudent,
-      school,
-      currentStudentOrderIndex
-    );
-  }, [school, currentStudent, currentStudentOrderIndex]);
+  const documentNumber = docSource.transcriptDocNumber;
 
-  const diplomaDisplay =
-    (currentStudent?.diplomaNumber || '').trim() ||
-    (school.diplomaNumberDefault || '').trim() ||
-    '(Belum Terbit)';
+  const diplomaDisplay = docSource.diplomaNumber;
   const graduationDateDisplay = formatIndonesianTitleDate(
-    currentStudent?.graduationDate || school.graduationDate,
+    docSource.graduationDate,
     '2 Juni 2026'
   );
   const birthPlaceDateDisplay = formatTranscriptBirthPlaceDate(
@@ -532,18 +637,18 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
     currentStudent?.dob
   );
 
-  const signPlace = school.transcriptSignPlace || school.reportPlace || 'Tanjungsamak';
+  const signPlace = effectiveSchool.transcriptSignPlace || effectiveSchool.reportPlace || 'Tanjungsamak';
   const headmasterName =
-    school.transcriptHeadmasterName || school.headmasterName || 'KAMARUDDIN, S.Pd';
+    effectiveSchool.transcriptHeadmasterName || effectiveSchool.headmasterName || 'KAMARUDDIN, S.Pd';
   const headmasterNip =
-    school.transcriptHeadmasterNip || school.headmasterNip || '197104241997081001';
+    effectiveSchool.transcriptHeadmasterNip || effectiveSchool.headmasterNip || '197104241997081001';
   const kopAddressLine = (school.address || '').toLowerCase().includes('kecamatan')
     ? school.address
     : `${school.address || 'Jl. Pelajar Desa Tanjungsamak'} Kecamatan ${school.kecamatan || 'Rangsang'}`;
   const mlRow = officialComputation.rows.find((r) => r.isMuatanLokalParent);
-  const ml1Label = school.muatanLokal1Label?.trim() || 'Budaya Melayu Kab. Kepulauan Meranti';
-  const ml2Label = school.muatanLokal2Label?.trim() || '.....................';
-  const ml3Label = school.muatanLokal3Label?.trim() || '.....................';
+  const ml1Label = effectiveSchool.muatanLokal1Label?.trim() || 'Budaya Melayu Kab. Kepulauan Meranti';
+  const ml2Label = effectiveSchool.muatanLokal2Label?.trim() || '.....................';
+  const ml3Label = effectiveSchool.muatanLokal3Label?.trim() || '.....................';
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -571,15 +676,25 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
             <>
               <button
                 type="button"
+                disabled={docSource.isLocked}
                 onClick={() => setIsEditMode(!isEditMode)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
+                title={
+                  docSource.isLocked
+                    ? 'Nilai terkunci oleh Snapshot Kelulusan. Buka kunci di Pengaturan Transkrip Nilai untuk mengedit.'
+                    : 'Edit nilai S1–S6 siswa'
+                }
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-50 disabled:cursor-not-allowed ${
                   isEditMode
                     ? 'bg-amber-100 text-amber-800 border border-amber-300'
                     : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                 }`}
               >
-                <Edit3 className="w-4 h-4" />
-                {isEditMode ? 'Kembali ke Pratinjau Resmi' : 'Edit Nilai S1–S6 Siswa'}
+                {docSource.isLocked ? <Lock className="w-4 h-4" /> : <Edit3 className="w-4 h-4" />}
+                {docSource.isLocked
+                  ? 'Arsip Terkunci'
+                  : isEditMode
+                  ? 'Kembali ke Pratinjau Resmi'
+                  : 'Edit Nilai S1–S6 Siswa'}
               </button>
 
               {isEditMode && (
@@ -1042,6 +1157,20 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
               </button>
             </div>
           </form>
+
+          <div className="pt-4 border-t border-slate-200">
+            <GraduationSnapshotPanel
+              school={school}
+              students={students}
+              classrooms={classrooms}
+              subjects={subjects}
+              scores={scores}
+              snapshots={graduationSnapshots}
+              currentUser={currentUser}
+              onLockSnapshot={onLockGraduationSnapshot}
+              onUnlockSnapshot={onUnlockGraduationSnapshot}
+            />
+          </div>
         </div>
       )}
 
@@ -1084,9 +1213,16 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
             >
               {filteredStudents.map((std) => {
                 const cls = classrooms.find((c) => c.id === std.classId);
+                const comp = completenessByStudentId.get(std.id);
+                const statusTag =
+                  comp?.status === 'complete'
+                    ? 'Lengkap'
+                    : comp?.status === 'missing_us'
+                    ? 'Belum US'
+                    : 'Kosong';
                 return (
                   <option key={std.id} value={std.id}>
-                    {std.name} ({std.nisn || std.nis}) - {cls?.name || '-'}
+                    {std.name} ({std.nisn || std.nis}) - {cls?.name || '-'} [{statusTag}]
                   </option>
                 );
               })}
@@ -1095,37 +1231,72 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
         </div>
       </div>
 
-      {/* Active Formula Info Bar (print:hidden) */}
+      {/* Active Formula & Snapshot Lock Info Bar (print:hidden) */}
       {activeTab === 'official' && currentStudent && (
-        <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-3 print:hidden">
-          <div className="flex items-center gap-2">
-            <Info className="w-4 h-4 text-blue-600 shrink-0" />
-            <div>
-              <strong>Rumus Nilai Akhir Transkrip Aktif:</strong>{' '}
-              {officialComputation.formulaMode === 's1_to_s6_plus_us' ? (
+        <div className="space-y-2.5 print:hidden">
+          {docSource.isLocked && docSource.snapshot && (
+            <div className="bg-emerald-50 border border-emerald-300 rounded-xl px-4 py-2.5 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-emerald-700 shrink-0" />
                 <span>
-                  Kombinasi <strong>Rata-rata S1–S6 ({officialComputation.s16WeightPercent}%)</strong> +{' '}
-                  <strong>Nilai Ujian Sekolah / US ({officialComputation.usWeightPercent}%)</strong>
+                  <strong>Arsip Kelulusan Terkunci ({docSource.snapshot.label}):</strong> Transkrip ini menggunakan snapshot permanen sehingga tidak berubah walau rumus nilai, tahun ajaran aktif, atau nomor surat diperbarui.
                 </span>
-              ) : (
-                <span>
-                  <strong>Rata-rata Nilai Semester 1 – Semester 6 (100%)</strong>
-                </span>
-              )}
-              <span className="ml-2 text-blue-700 font-semibold">
-                • Jumlah: {formatTranscriptDecimal(officialComputation.totalScore)} • Rata-rata (/11):{' '}
-                {formatTranscriptDecimal(officialComputation.averageScore)}
+              </div>
+              <span className="text-[11px] font-mono text-emerald-800">
+                Dikunci: {docSource.snapshot.lockedBy}
               </span>
             </div>
-          </div>
+          )}
 
-          <button
-            type="button"
-            onClick={() => setShowSourceBreakdown((prev) => !prev)}
-            className="px-3 py-1 rounded-lg bg-white border border-blue-300 text-blue-800 font-bold hover:bg-blue-100 transition text-[11px]"
-          >
-            {showSourceBreakdown ? 'Sembunyikan Rincian S1–S6 & US' : 'Lihat Rincian S1–S6 & US'}
-          </button>
+          {rangeWarningText && (
+            <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-2.5 text-xs text-amber-900 flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2 font-semibold">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                {rangeWarningText}
+              </span>
+              <button
+                type="button"
+                onClick={() => setRangeWarningText(null)}
+                className="text-amber-700 hover:text-amber-950 p-0.5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Info className="w-4 h-4 text-blue-600 shrink-0" />
+              <div>
+                <strong>{docSource.isLocked ? 'Rumus pada Snapshot:' : 'Rumus Nilai Akhir Transkrip Aktif:'}</strong>{' '}
+                {officialComputation.formulaMode === 's1_to_s6_plus_us' ? (
+                  <span>
+                    Kombinasi <strong>Rata-rata S1–S6 ({officialComputation.s16WeightPercent}%)</strong> +{' '}
+                    <strong>Nilai Ujian Sekolah / US ({officialComputation.usWeightPercent}%)</strong>
+                  </span>
+                ) : (
+                  <span>
+                    <strong>Rata-rata Nilai Semester 1 – Semester 6 (100%)</strong>
+                  </span>
+                )}
+                <span className="ml-2 text-blue-700 font-semibold tabular-nums">
+                  • Jumlah: {formatTranscriptDecimal(officialComputation.totalScore)} • Rata-rata (/11):{' '}
+                  {formatTranscriptDecimal(officialComputation.averageScore)}
+                </span>
+              </div>
+              {currentStudentCompleteness && (
+                <ScoreCompletenessBadge result={currentStudentCompleteness} compact />
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowSourceBreakdown((prev) => !prev)}
+              className="px-3 py-1 rounded-lg bg-white border border-blue-300 text-blue-800 font-bold hover:bg-blue-100 transition text-[11px]"
+            >
+              {showSourceBreakdown ? 'Sembunyikan Rincian S1–S6 & US' : 'Lihat Rincian S1–S6 & US'}
+            </button>
+          </div>
         </div>
       )}
 
@@ -1755,6 +1926,15 @@ export const TranskripNilaiView: React.FC<TranskripNilaiViewProps> = ({
           </div>
         </div>
       )}
+
+      <BulkPrintWarningModal
+        open={showBulkPrintWarning}
+        documentLabel="Transkrip Nilai Kolektif"
+        totalStudents={filteredStudents.length}
+        incompleteItems={incompleteBatchItems}
+        onCancel={() => setShowBulkPrintWarning(false)}
+        onProceed={() => void executeBatchDownloadOfficialPDF()}
+      />
     </div>
   );
 };

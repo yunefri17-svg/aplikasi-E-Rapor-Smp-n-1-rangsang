@@ -187,6 +187,7 @@ export const downloadStudentImportTemplate = () => {
 export interface ParseStudentResult {
   validStudents: Partial<Student>[];
   errors: string[];
+  warnings?: string[];
   totalRows: number;
 }
 
@@ -228,10 +229,12 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
 
         const validStudents: Partial<Student>[] = [];
         const errors: string[] = [];
+        const warnings: string[] = [];
+        const seenNisnInFile = new Map<string, { name: string; rowNum: number }>();
 
         rows.forEach((row, idx) => {
           const rowNum = idx + 2; // header is row 1
-          const nisn = pickRowText(row, ['NISN', 'nisn']);
+          const nisn = pickRowText(row, ['NISN', 'nisn']).replace(/\s+/g, '');
           const name = pickRowText(row, ['NAMA_LENGKAP', 'NAMA', 'nama', 'Nama']);
           const jk = (pickRowText(row, ['JK', 'jk', 'Jenis_Kelamin', 'JENIS_KELAMIN']) || 'L').toUpperCase();
           const rawClassInput = pickRowText(row, ['KELAS', 'kelas', 'Rombel', 'ROMBEL']).toLowerCase();
@@ -241,10 +244,23 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
             return;
           }
 
-          if (!nisn || nisn.length < 8) {
-            errors.push(`Baris ${rowNum} (${name}): Format NISN '${nisn}' tidak valid (minimal 8-10 digit).`);
+          if (!nisn || !/^\d{8,12}$/.test(nisn)) {
+            errors.push(`Baris ${rowNum} (${name}): Format NISN '${nisn}' tidak valid (harus angka 10 digit).`);
             return;
           }
+
+          if (nisn.length !== 10) {
+            warnings.push(`Baris ${rowNum} (${name}): Panjang NISN '${nisn}' bukan 10 digit (${nisn.length} digit).`);
+          }
+
+          const dupInFile = seenNisnInFile.get(nisn);
+          if (dupInFile) {
+            errors.push(
+              `Baris ${rowNum} (${name}): NISN ganda '${nisn}' di dalam file Excel (sama dengan baris ${dupInFile.rowNum} - ${dupInFile.name}).`
+            );
+            return;
+          }
+          seenNisnInFile.set(nisn, { name, rowNum });
 
           // Robust matching: support explicit "Belum Diplot", exact name, without "kelas", then fallback
           let matchedClassId: string | undefined;
@@ -267,6 +283,35 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
               ? rawStatus
               : 'Aktif';
 
+          const rawDobInput =
+            row.TANGGAL_LAHIR ??
+            row.tanggal_lahir ??
+            row['Tanggal Lahir'] ??
+            row.TGL_LAHIR ??
+            row.tgl_lahir;
+          const normalizedDob = normalizeDateToIso(rawDobInput);
+          const rawDobText = rawDobInput !== undefined && rawDobInput !== null ? String(rawDobInput).trim() : '';
+          if (!normalizedDob) {
+            warnings.push(
+              rawDobText
+                ? `Baris ${rowNum} (${name}): Tanggal lahir '${rawDobText}' tidak sesuai format tgl-bln-thn.`
+                : `Baris ${rowNum} (${name}): Tanggal lahir belum diisi (format tgl-bln-thn).`
+            );
+          }
+
+          const fatherName = pickRowText(row, ['NAMA_AYAH', 'ayah', 'Nama Ayah']);
+          const motherName = pickRowText(row, ['NAMA_IBU', 'ibu', 'Nama Ibu']);
+          const guardianName = pickRowText(row, ['NAMA_WALI', 'nama_wali', 'Nama Wali']);
+          const hasParentOrGuardian =
+            (fatherName && fatherName !== '-') ||
+            (motherName && motherName !== '-') ||
+            (guardianName && guardianName !== '-');
+          if (!hasParentOrGuardian) {
+            warnings.push(
+              `Baris ${rowNum} (${name}): Nama Orang Tua / Wali kosong (diperlukan untuk Buku Induk & Surat Rata-Rata Rapor).`
+            );
+          }
+
           const bbVal = pickRowText(row, ['BB_KG', 'BB', 'BERAT_BADAN', 'Berat Badan', 'berat_badan']);
           const tbVal = pickRowText(row, ['TB_CM', 'TB', 'TINGGI_BADAN', 'Tinggi Badan', 'tinggi_badan']);
           const rawAcceptedDate = pickRowText(row, ['TANGGAL_DITERIMA', 'TGL_DITERIMA', 'TANGGAL_MASUK', 'TGL_MASUK', 'Tanggal Diterima']);
@@ -281,14 +326,7 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
             name: name,
             gender: jk.startsWith('P') ? 'P' : 'L',
             pob: pickRowText(row, ['TEMPAT_LAHIR', 'tempat_lahir', 'Tempat Lahir']) || 'Tanjung Samak',
-            dob:
-              normalizeDateToIso(
-                row.TANGGAL_LAHIR ??
-                  row.tanggal_lahir ??
-                  row['Tanggal Lahir'] ??
-                  row.TGL_LAHIR ??
-                  row.tgl_lahir
-              ) || '2011-01-01',
+            dob: normalizedDob || rawDobText || '',
             religion: (pickRowText(row, ['AGAMA', 'agama', 'Agama']) || 'Islam') as Student['religion'],
             address: pickRowText(row, ['ALAMAT_TINGGAL', 'ALAMAT', 'alamat', 'Alamat']) || 'Kecamatan Rangsang',
             homePhone: pickRowText(row, ['TELP_RUMAH', 'NO_TELP_RUMAH', 'telp_rumah']),
@@ -296,13 +334,13 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
             childOrder: pickRowText(row, ['ANAK_KE', 'anak_ke', 'Anak Ke-']),
             bodyWeight: bbVal,
             bodyHeight: tbVal,
-            fatherName: pickRowText(row, ['NAMA_AYAH', 'ayah', 'Nama Ayah']) || '-',
-            motherName: pickRowText(row, ['NAMA_IBU', 'ibu', 'Nama Ibu']) || '-',
+            fatherName: fatherName || '-',
+            motherName: motherName || '-',
             fatherJob: pickRowText(row, ['PEKERJAAN_AYAH', 'pekerjaan_ayah', 'Pekerjaan Ayah']) || '-',
             motherJob: pickRowText(row, ['PEKERJAAN_IBU', 'pekerjaan_ibu', 'Pekerjaan Ibu']) || '-',
             parentAddress: pickRowText(row, ['ALAMAT_ORANGTUA', 'alamat_orangtua']),
             parentPhone: pickRowText(row, ['NO_HP_ORANGTUA', 'NO_HP', 'no_hp', 'No HP']) || '-',
-            guardianName: pickRowText(row, ['NAMA_WALI', 'nama_wali', 'Nama Wali']),
+            guardianName,
             guardianJob: pickRowText(row, ['PEKERJAAN_WALI', 'pekerjaan_wali', 'Pekerjaan Wali']),
             guardianPhone: pickRowText(row, ['NO_HP_WALI', 'no_hp_wali', 'No HP Wali']),
             guardianAddress: pickRowText(row, ['ALAMAT_WALI', 'alamat_wali', 'Alamat Wali']),
@@ -335,6 +373,7 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
         resolve({
           validStudents,
           errors,
+          warnings,
           totalRows: rows.length
         });
       } catch (err: any) {

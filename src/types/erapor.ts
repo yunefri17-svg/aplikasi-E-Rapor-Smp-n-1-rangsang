@@ -844,5 +844,71 @@ export interface DailyAssessmentRecord {
   updatedById?: string;
 }
 
+export interface GraduationSnapshotStudentEntry {
+  studentId: string;
+  nis: string;
+  nisn: string;
+  name: string;
+  gender: 'L' | 'P';
+  pob: string;
+  dob: string;
+  fatherName: string;
+  motherName: string;
+  guardianName?: string;
+  classId: string;
+  className: string;
+  orderIndex: number;
+  diplomaNumber: string;
+  graduationDate: string;
+  sklDocNumber: string;
+  transcriptDocNumber: string;
+  averageReportDocNumber?: string;
+  rows: Array<{
+    no: number;
+    subjectId: string;
+    label: string;
+    isMuatanLokalParent: boolean;
+    semScores: (number | null)[];
+    s16Average: number | null;
+    usScore: number | null;
+    finalValue: number | null;
+  }>;
+  totalScore: number | null;
+  averageScore: number | null;
+  filledSubjectCount: number;
+}
 
-
+export interface GraduationSnapshot {
+  id: string; // Deterministic ID: grad_snapshot_<entryYear>_<graduationYear>
+  docType?: 'graduation_snapshot';
+  cohortKey: string; // e.g. "2023_2026"
+  entryYear: string; // e.g. "2023"
+  graduationYear: string; // e.g. "2026"
+  label: string; // e.g. "Angkatan 2023 / Lulus 2026"
+  isLocked: boolean;
+  lockedAt: string;
+  lockedBy: string;
+  unlockedAt?: string;
+  unlockedBy?: string;
+  // Frozen graduation & letter settings at lock time
+  activeAcademicYear: string;
+  sklDecisionNumber: string;
+  sklDecisionDate: string;
+  graduationDate: string;
+  sklNumberFormat: string;
+  transcriptNumberFormat: string;
+  averageReportNumberFormat: string;
+  diplomaNumberDefault: string;
+  transcriptFormulaMode: 's1_to_s6_only' | 's1_to_s6_plus_us';
+  transcriptS16WeightPercent: number;
+  transcriptUsWeightPercent: number;
+  transcriptSignPlace: string;
+  transcriptHeadmasterName: string;
+  transcriptHeadmasterNip: string;
+  muatanLokal1Label: string;
+  muatanLokal2Label: string;
+  muatanLokal3Label: string;
+  studentCount: number;
+  students: GraduationSnapshotStudentEntry[];
+  updatedAt: string;
+}

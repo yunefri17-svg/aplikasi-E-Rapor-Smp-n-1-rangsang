@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import {
   Classroom,
+  GraduationSnapshot,
+  SchoolProfile,
   Student,
   Subject,
   AssessmentScore,
@@ -30,8 +32,10 @@ import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
 import { sortClassrooms } from '../utils/classroomSort';
 import { formatDisplayDate } from '../utils/dateFormat';
 import { SpmbRegistrationAndPlacementTab } from '../components/students/SpmbRegistrationAndPlacementTab';
+import { GraduationSnapshotPanel } from '../components/common/ScoreValidationWidgets';
 
 interface KenaikanKelasViewProps {
+  school?: SchoolProfile;
   classrooms: Classroom[];
   students: Student[];
   subjects: Subject[];
@@ -39,6 +43,7 @@ interface KenaikanKelasViewProps {
   attendanceList: Attendance[];
   homeroomNotes: HomeroomNote[];
   mutations?: StudentMutation[];
+  graduationSnapshots?: GraduationSnapshot[];
   onSaveDecisions: (notes: HomeroomNote[]) => void;
   onPromoteStudents: (studentIds: string[], targetClassId: string) => void;
   onBatchAssignClassrooms?: (assignments: { studentId: string; classId: string }[]) => void;
@@ -46,6 +51,8 @@ interface KenaikanKelasViewProps {
   onAddStudent?: (student: Student) => void;
   onUpdateStudent?: (student: Student) => void;
   onBatchGraduation?: (graduations: { studentId: string; diplomaNumber: string; graduationDate: string }[]) => void;
+  onLockGraduationSnapshot?: (snapshot: GraduationSnapshot) => void;
+  onUnlockGraduationSnapshot?: (snapshotId: string) => void;
   academicYear: string;
   semester: 'Ganjil' | 'Genap';
   currentUser: User;
@@ -54,6 +61,7 @@ interface KenaikanKelasViewProps {
 type TabType = 'kenaikan' | 'kelulusan' | 'siswa-baru' | 'mutasi' | 'alumni';
 
 export const KenaikanKelasView: React.FC<KenaikanKelasViewProps> = ({
+  school,
   classrooms,
   students,
   subjects,
@@ -61,6 +69,7 @@ export const KenaikanKelasView: React.FC<KenaikanKelasViewProps> = ({
   attendanceList,
   homeroomNotes,
   mutations = [],
+  graduationSnapshots = [],
   onSaveDecisions,
   onPromoteStudents,
   onBatchAssignClassrooms,
@@ -68,6 +77,8 @@ export const KenaikanKelasView: React.FC<KenaikanKelasViewProps> = ({
   onAddStudent,
   onUpdateStudent,
   onBatchGraduation,
+  onLockGraduationSnapshot,
+  onUnlockGraduationSnapshot,
   academicYear,
   semester,
   currentUser
@@ -681,6 +692,20 @@ export const KenaikanKelasView: React.FC<KenaikanKelasViewProps> = ({
               </table>
             </div>
           </div>
+
+          {school && (
+            <GraduationSnapshotPanel
+              school={school}
+              students={students}
+              classrooms={classrooms}
+              subjects={subjects}
+              scores={scores}
+              snapshots={graduationSnapshots}
+              currentUser={currentUser}
+              onLockSnapshot={onLockGraduationSnapshot}
+              onUnlockSnapshot={onUnlockGraduationSnapshot}
+            />
+          )}
         </div>
       )}
 

@@ -54,6 +54,7 @@ import {
   LearningChapter,
   SummativeAssessmentPlan,
   DailyAssessmentRecord,
+  GraduationSnapshot,
   AuthSessionContext,
   SaveOperationResult
 } from './types/erapor';
@@ -100,6 +101,7 @@ import {
   DEFAULT_GRADE_7_ADMISSION_DATE,
   isGrade7StudentOrClass
 } from './utils/studentAdmissionHelper';
+import { findDuplicateNisnStudent } from './utils/dataValidationHelper';
 import { Header } from './components/layout/Header';
 import { Sidebar, MenuId } from './components/layout/Sidebar';
 import {
@@ -122,6 +124,7 @@ import {
   saveAssessmentPolicyDirect,
   saveDescriptionBankDirect,
   saveDailyAssessmentRecordDirect,
+  saveGraduationSnapshotDirect,
   deleteDocFromFirestore,
   deleteBatchFromFirestoreDirect,
   surgicalSync,
@@ -733,6 +736,11 @@ export default function App() {
           scoresClearedAt: effectiveClearedAt
         }
       ),
+      graduationSnapshots: mergePreservingLocalRecords(
+        prev.graduationSnapshots || [],
+        remoteData.graduationSnapshots,
+        {}
+      ),
       descriptionBank: hasPendingMasterCollection('description_bank')
         ? mergeDescriptionBankWithDefaults(prev.descriptionBank)
         : mergeDescriptionBankWithDefaults(
@@ -1000,6 +1008,7 @@ export default function App() {
         mergeList('kokurikulerScores', payload.kokurikulerScores);
         mergeList('kokurikulerDescriptions', payload.kokurikulerDescriptions);
         mergeList('dailyAssessments', payload.dailyAssessments);
+        mergeList('graduationSnapshots', payload.graduationSnapshots);
 
         if (payload.descriptionBank && payload.descriptionBank.length > 0 && !hasPendingMasterCollection('description_bank')) {
           const mergedBank = mergeDescriptionBankWithDefaults(payload.descriptionBank);
@@ -2227,6 +2236,23 @@ export default function App() {
       return;
     }
 
+    const cleanNisn = (studentToSave.nisn || '').replace(/\s+/g, '').trim();
+    if (cleanNisn) {
+      const duplicate = findDuplicateNisnStudent(
+        cleanNisn,
+        db.students,
+        db.classrooms,
+        studentToSave.id
+      );
+      if (duplicate) {
+        pushAlert(
+          'error',
+          `NISN ${cleanNisn} sudah terdaftar atas nama ${duplicate.student.name} (${duplicate.classLabel}). Penyimpanan ganda dicegah.`
+        );
+        return;
+      }
+    }
+
     const stampedStudent: Student = {
       ...studentToSave,
       updatedAt: new Date().toISOString()
@@ -3180,6 +3206,86 @@ export default function App() {
       'Simpan Nilai Ujian Sekolah (US)',
       `Menyimpan nilai Ujian Sekolah untuk ${updates.length} peserta didik ke Buku Induk & Transkrip.`
     );
+  };
+
+  // Handlers for Graduation Snapshot Lock / Unlock
+  const handleLockGraduationSnapshot = (snapshot: GraduationSnapshot) => {
+    if (effectiveUser.role !== 'admin') {
+      pushAlert('error', 'Hanya Administrator yang dapat mengunci arsip kelulusan.');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const stamped: GraduationSnapshot = {
+      ...snapshot,
+      docType: 'graduation_snapshot',
+      isLocked: true,
+      lockedAt: nowIso,
+      lockedBy: effectiveUser.name || 'Administrator',
+      updatedAt: nowIso
+    };
+    updateDbAndSave((prev) => {
+      const list = [...(prev.graduationSnapshots || [])];
+      const idx = list.findIndex((s) => s.id === stamped.id || s.cohortKey === stamped.cohortKey);
+      if (idx >= 0) {
+        list[idx] = stamped;
+      } else {
+        list.unshift(stamped);
+      }
+      return { ...prev, graduationSnapshots: list };
+    }, true);
+
+    saveGraduationSnapshotDirect(stamped)
+      .then((res) => {
+        if (res.savedToServer) {
+          pushAlert('success', `Snapshot ${stamped.label} (${stamped.studentCount} siswa) dikunci & tersimpan di Cloud serta cadangan lokal.`);
+        } else {
+          pushAlert('success', `Snapshot ${stamped.label} (${stamped.studentCount} siswa) dikunci & tersimpan aman di browser. Pastikan Backup .json berkala.`);
+        }
+      })
+      .catch(() => {});
+
+    logActivity(
+      currentUser,
+      'Kunci Snapshot Kelulusan',
+      `Mengunci arsip permanen kelulusan ${stamped.label} (${stamped.studentCount} siswa, SK: ${stamped.sklDecisionNumber}).`
+    );
+  };
+
+  const handleUnlockGraduationSnapshot = (snapshotId: string) => {
+    if (effectiveUser.role !== 'admin') {
+      pushAlert('error', 'Hanya Administrator yang dapat membuka kunci arsip kelulusan.');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    let unlockedRecord: GraduationSnapshot | null = null;
+    updateDbAndSave((prev) => {
+      const list = (prev.graduationSnapshots || []).map((snap) => {
+        if (snap.id !== snapshotId && snap.cohortKey !== snapshotId) return snap;
+        const next: GraduationSnapshot = {
+          ...snap,
+          isLocked: false,
+          unlockedAt: nowIso,
+          unlockedBy: effectiveUser.name || 'Administrator',
+          updatedAt: nowIso
+        };
+        unlockedRecord = next;
+        return next;
+      });
+      return { ...prev, graduationSnapshots: list };
+    }, true);
+
+    if (unlockedRecord) {
+      saveGraduationSnapshotDirect(unlockedRecord).catch(() => {});
+      pushAlert(
+        'success',
+        `Kunci arsip ${(unlockedRecord as GraduationSnapshot).label} dibuka. Perubahan nilai kini akan tercermin kembali hingga dikunci ulang.`
+      );
+      logActivity(
+        currentUser,
+        'Buka Kunci Snapshot Kelulusan',
+        `Membuka kunci snapshot arsip kelulusan ${(unlockedRecord as GraduationSnapshot).label} untuk revisi data.`
+      );
+    }
   };
 
   // Handlers for Academic Years & Semesters
@@ -5723,9 +5829,12 @@ export default function App() {
               subjects={db.subjects}
               scores={db.scores}
               homeroomNotes={db.homeroomNotes}
+              graduationSnapshots={db.graduationSnapshots || []}
               currentUser={effectiveUser}
               onSaveScores={handleSaveScores}
               onUpdateSchoolSettings={handleUpdateSchoolSettings}
+              onLockGraduationSnapshot={handleLockGraduationSnapshot}
+              onUnlockGraduationSnapshot={handleUnlockGraduationSnapshot}
               onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
             />
           )}
@@ -5737,13 +5846,18 @@ export default function App() {
               classrooms={db.classrooms}
               subjects={db.subjects}
               scores={db.scores}
+              graduationSnapshots={db.graduationSnapshots || []}
+              currentUser={effectiveUser}
               onUpdateSchoolSettings={handleUpdateSchoolSettings}
+              onLockGraduationSnapshot={handleLockGraduationSnapshot}
+              onUnlockGraduationSnapshot={handleUnlockGraduationSnapshot}
               onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
             />
           )}
 
           {activeMenu === 'kenaikan-kelas' && (
             <KenaikanKelasView
+              school={db.schoolProfile}
               classrooms={db.classrooms}
               students={db.students}
               subjects={db.subjects}
@@ -5751,6 +5865,7 @@ export default function App() {
               attendanceList={db.attendance}
               homeroomNotes={db.homeroomNotes}
               mutations={db.studentMutations || []}
+              graduationSnapshots={db.graduationSnapshots || []}
               onSaveDecisions={handleSaveHomeroomNotes}
               onPromoteStudents={handlePromoteStudents}
               onBatchAssignClassrooms={handleBatchAssignClassrooms}
@@ -5758,6 +5873,8 @@ export default function App() {
               onAddStudent={handleSaveStudent}
               onUpdateStudent={handleSaveStudent}
               onBatchGraduation={handleBatchGraduation}
+              onLockGraduationSnapshot={handleLockGraduationSnapshot}
+              onUnlockGraduationSnapshot={handleUnlockGraduationSnapshot}
               academicYear={db.schoolProfile.activeAcademicYear}
               semester={db.schoolProfile.activeSemester}
               currentUser={effectiveUser}

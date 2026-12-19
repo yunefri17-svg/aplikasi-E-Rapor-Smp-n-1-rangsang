@@ -18,8 +18,10 @@ import {
   KokurikulerDimensionMaster,
   TeachingAssignment,
   StudentMutation,
-  StudentAchievement
+  StudentAchievement,
+  GraduationSnapshot
 } from '../types/erapor';
+import { resolveEffectiveGraduationDocSource } from '../utils/graduationSnapshotHelper';
 import { getTutWuriHandayaniDataUrl } from '../components/common/TutWuriHandayaniLogo';
 import { getMerantiLogoDataUrl } from '../components/common/MerantiLogo';
 import { sortSubjects } from '../utils/subjectSort';
@@ -2199,6 +2201,7 @@ export interface OfficialTranscriptPDFOptions {
   scores: AssessmentScore[];
   orderIndex?: number;
   computationOverride?: StudentTranscriptComputation;
+  graduationSnapshots?: GraduationSnapshot[];
 }
 
 const renderOfficialTranscriptPage = (
@@ -2207,17 +2210,29 @@ const renderOfficialTranscriptPage = (
   merantiLogoBase64: string,
   tutWuriLogoBase64: string
 ) => {
-  const { school, student, classrooms, subjects, scores, orderIndex = 1, computationOverride } = opts;
+  const {
+    school: rawSchool,
+    student: rawStudent,
+    classrooms,
+    subjects,
+    scores,
+    orderIndex = 1,
+    computationOverride,
+    graduationSnapshots
+  } = opts;
 
-  const computation =
-    computationOverride ||
-    computeStudentTranscript({
-      student,
-      school,
-      subjects,
-      scores,
-      classrooms
-    });
+  const docSource = resolveEffectiveGraduationDocSource({
+    student: rawStudent,
+    school: rawSchool,
+    subjects,
+    scores,
+    classrooms,
+    orderIndex,
+    snapshots: graduationSnapshots
+  });
+  const school = docSource.effectiveSchool;
+  const student = docSource.effectiveStudent || rawStudent;
+  const computation = computationOverride || docSource.computation;
 
   const pageWidth = doc.internal.pageSize.getWidth();
   const margin = 15;
@@ -2301,23 +2316,26 @@ const renderOfficialTranscriptPage = (
   doc.setLineWidth(0.4);
   doc.line(centerX - titleWidth / 2, 49.8, centerX + titleWidth / 2, 49.8);
 
-  const docNumber = formatTranscriptDocumentNumber(
-    school.transcriptNumberFormat,
-    student,
-    school,
-    orderIndex
-  );
+  const docNumber = docSource.isLocked
+    ? docSource.transcriptDocNumber
+    : formatTranscriptDocumentNumber(
+        school.transcriptNumberFormat,
+        student,
+        school,
+        orderIndex
+      );
   doc.setFont('times', 'normal');
   doc.setFontSize(9.5);
   doc.text(`Nomor : ${docNumber}`, centerX, 54.5, { align: 'center' });
 
   // Identitas Siswa (8 baris persis TN.png)
-  const diplomaText =
-    (student.diplomaNumber || '').trim() ||
-    (school.diplomaNumberDefault || '').trim() ||
-    '(Belum Terbit)';
+  const diplomaText = docSource.isLocked
+    ? docSource.diplomaNumber
+    : (student.diplomaNumber || '').trim() ||
+      (school.diplomaNumberDefault || '').trim() ||
+      '(Belum Terbit)';
   const gradDateText = formatIndonesianTitleDate(
-    student.graduationDate || school.graduationDate,
+    docSource.isLocked ? docSource.graduationDate : student.graduationDate || school.graduationDate,
     '2 Juni 2026'
   );
   const birthPlaceDate = formatTranscriptBirthPlaceDate(student.pob, student.dob);
@@ -2886,6 +2904,7 @@ export interface CorrespondencePDFOptions {
   subjects: Subject[];
   scores: AssessmentScore[];
   orderIndex?: number;
+  graduationSnapshots?: GraduationSnapshot[];
 }
 
 const renderSklPage = (
@@ -2894,7 +2913,26 @@ const renderSklPage = (
   merantiLogoBase64: string,
   tutWuriLogoBase64: string
 ) => {
-  const { school, student, classrooms, subjects, scores, orderIndex = 1 } = opts;
+  const {
+    school: rawSchool,
+    student: rawStudent,
+    classrooms,
+    subjects,
+    scores,
+    orderIndex = 1,
+    graduationSnapshots
+  } = opts;
+  const docSource = resolveEffectiveGraduationDocSource({
+    student: rawStudent,
+    school: rawSchool,
+    subjects,
+    scores,
+    classrooms,
+    orderIndex,
+    snapshots: graduationSnapshots
+  });
+  const school = docSource.effectiveSchool;
+  const student = docSource.effectiveStudent || rawStudent;
   const pageWidth = doc.internal.pageSize.getWidth();
   const margin = 15;
   const centerX = pageWidth / 2;
@@ -2910,13 +2948,15 @@ const renderSklPage = (
   doc.setLineWidth(0.4);
   doc.line(centerX - titleWidth / 2, 49.3, centerX + titleWidth / 2, 49.3);
 
-  const docNumber = formatCorrespondenceDocumentNumber(
-    school.sklNumberFormat,
-    '400.3.5.1/SMPN1R/SKL/{TAHUN}/{URUT}',
-    student,
-    school,
-    orderIndex
-  );
+  const docNumber = docSource.isLocked
+    ? docSource.sklDocNumber
+    : formatCorrespondenceDocumentNumber(
+        school.sklNumberFormat,
+        '400.3.5.1/SMPN1R/SKL/{TAHUN}/{URUT}',
+        student,
+        school,
+        orderIndex
+      );
   doc.setFont('times', 'normal');
   doc.setFontSize(9.5);
   doc.text(`Nomor: ${docNumber}`, centerX, 54, { align: 'center' });
@@ -2964,19 +3004,21 @@ const renderSklPage = (
   doc.setFontSize(11.5);
   doc.text('LULUS', centerX, afterBioY, { align: 'center' });
 
-  const decisionNo = formatCorrespondenceDocumentNumber(
-    school.sklDecisionNumber,
-    '421.3/SK/SMPN1-R/VI/2026/088',
-    student,
-    school,
-    orderIndex
-  );
+  const decisionNo = docSource.isLocked
+    ? docSource.sklDecisionNumber
+    : formatCorrespondenceDocumentNumber(
+        school.sklDecisionNumber,
+        '421.3/SK/SMPN1-R/VI/2026/088',
+        student,
+        school,
+        orderIndex
+      );
   const decisionDate = formatIndonesianTitleDate(
-    school.sklDecisionDate || school.graduationDate,
+    docSource.isLocked ? docSource.sklDecisionDate : school.sklDecisionDate || school.graduationDate,
     '2 Juni 2026'
   );
   const gradDateText = formatIndonesianTitleDate(
-    student.graduationDate || school.graduationDate,
+    docSource.isLocked ? docSource.graduationDate : student.graduationDate || school.graduationDate,
     '2 Juni 2026'
   );
 
@@ -2986,13 +3028,7 @@ const renderSklPage = (
   const decisionLines = doc.splitTextToSize(decisionText, pageWidth - margin * 2);
   doc.text(decisionLines, margin, afterBioY + 5.5);
 
-  const computation = computeStudentTranscript({
-    student,
-    school,
-    subjects,
-    scores,
-    classrooms
-  });
+  const computation = docSource.computation;
 
   const mlRow = computation.rows.find((r) => r.isMuatanLokalParent);
   const ml1Label = school.muatanLokal1Label?.trim() || 'Budaya Melayu Kab. Kepulauan Meranti';

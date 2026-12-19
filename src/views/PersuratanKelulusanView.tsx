@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AssessmentScore,
   Classroom,
+  GraduationSnapshot,
   SchoolProfile,
   Student,
-  Subject
+  Subject,
+  User
 } from '../types/erapor';
 import {
   Award,
@@ -14,6 +16,7 @@ import {
   FileSpreadsheet,
   FileText,
   Loader2,
+  Lock,
   Printer,
   Save,
   Search,
@@ -21,6 +24,14 @@ import {
   Info,
   X
 } from 'lucide-react';
+import { evaluateStudentScoreCompleteness } from '../utils/dataValidationHelper';
+import { resolveEffectiveGraduationDocSource } from '../utils/graduationSnapshotHelper';
+import {
+  BulkPrintWarningModal,
+  GraduationSnapshotPanel,
+  IncompleteStudentWarningItem,
+  ScoreCompletenessBadge
+} from '../components/common/ScoreValidationWidgets';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortStudentsAlphabetically } from '../utils/studentSort';
 import { getAvailableAcademicYears } from '../utils/academicYear';
@@ -50,7 +61,11 @@ interface PersuratanKelulusanViewProps {
   classrooms: Classroom[];
   subjects: Subject[];
   scores: AssessmentScore[];
+  graduationSnapshots?: GraduationSnapshot[];
+  currentUser?: User;
   onUpdateSchoolSettings?: (updated: Partial<SchoolProfile>) => void;
+  onLockGraduationSnapshot?: (snapshot: GraduationSnapshot) => void;
+  onUnlockGraduationSnapshot?: (snapshotId: string) => void;
   onNavigate?: (menuId: string) => void;
 }
 
@@ -62,7 +77,11 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
   classrooms,
   subjects,
   scores,
+  graduationSnapshots = [],
+  currentUser,
   onUpdateSchoolSettings,
+  onLockGraduationSnapshot,
+  onUnlockGraduationSnapshot,
   onNavigate
 }) => {
   const [activeTab, setActiveTab] = useState<CorrespondenceTab>('skl');
@@ -71,6 +90,7 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
   const [activeStudentId, setActiveStudentId] = useState<string>(students[0]?.id || '');
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingBatchPdf, setIsExportingBatchPdf] = useState(false);
+  const [showBulkPrintWarning, setShowBulkPrintWarning] = useState(false);
 
   // Inline Pengaturan Persuratan (SKL & Rata-Rata Rapor)
   const [showSuratSettings, setShowSuratSettings] = useState(false);
@@ -236,15 +256,81 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
     [classrooms, currentStudent]
   );
 
-  const officialComputation = useMemo(() => {
-    return computeStudentTranscript({
+  const docSource = useMemo(() => {
+    return resolveEffectiveGraduationDocSource({
       student: currentStudent,
       school,
       subjects,
       scores,
-      classrooms
+      classrooms,
+      orderIndex: currentStudentOrderIndex,
+      snapshots: graduationSnapshots
     });
-  }, [currentStudent, school, subjects, scores, classrooms]);
+  }, [currentStudent, school, subjects, scores, classrooms, currentStudentOrderIndex, graduationSnapshots]);
+
+  const effectiveSchool = docSource.effectiveSchool;
+  const officialComputation = docSource.computation;
+
+  const completenessByStudentId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateStudentScoreCompleteness>>();
+    filteredStudents.forEach((std) => {
+      map.set(
+        std.id,
+        evaluateStudentScoreCompleteness({
+          student: std,
+          school,
+          subjects,
+          scores,
+          classrooms
+        })
+      );
+    });
+    return map;
+  }, [filteredStudents, school, subjects, scores, classrooms]);
+
+  const currentStudentCompleteness = useMemo(() => {
+    if (!currentStudent) return null;
+    return (
+      completenessByStudentId.get(currentStudent.id) ||
+      evaluateStudentScoreCompleteness({
+        student: currentStudent,
+        school: effectiveSchool,
+        subjects,
+        scores,
+        classrooms
+      })
+    );
+  }, [currentStudent, completenessByStudentId, effectiveSchool, subjects, scores, classrooms]);
+
+  const incompleteBatchItems: IncompleteStudentWarningItem[] = useMemo(() => {
+    if (activeTab !== 'skl') {
+      return filteredStudents
+        .map((std) => {
+          const comp = completenessByStudentId.get(std.id);
+          if (!comp || !comp.hasAnyIssue) return null;
+          const cls = classrooms.find((c) => c.id === std.classId);
+          return { student: std, classLabel: cls?.name || '-', completeness: comp };
+        })
+        .filter((item): item is IncompleteStudentWarningItem => item !== null);
+    }
+    return filteredStudents
+      .map((std) => {
+        const snapSrc = resolveEffectiveGraduationDocSource({
+          student: std,
+          school,
+          subjects,
+          scores,
+          classrooms,
+          snapshots: graduationSnapshots
+        });
+        if (snapSrc.isLocked) return null;
+        const comp = completenessByStudentId.get(std.id);
+        if (!comp || !comp.hasAnyIssue) return null;
+        const cls = classrooms.find((c) => c.id === std.classId);
+        return { student: std, classLabel: cls?.name || '-', completeness: comp };
+      })
+      .filter((item): item is IncompleteStudentWarningItem => item !== null);
+  }, [activeTab, filteredStudents, completenessByStudentId, classrooms, school, subjects, scores, graduationSnapshots]);
 
   const fiveSemAverages = useMemo(() => {
     return computeStudentFiveSemesterAverages({
@@ -256,15 +342,7 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
     });
   }, [currentStudent, school, subjects, scores, classrooms]);
 
-  const sklDocNumber = useMemo(() => {
-    return formatCorrespondenceDocumentNumber(
-      school.sklNumberFormat,
-      '400.3.5.1/SMPN1R/SKL/{TAHUN}/{URUT}',
-      currentStudent,
-      school,
-      currentStudentOrderIndex
-    );
-  }, [school, currentStudent, currentStudentOrderIndex]);
+  const sklDocNumber = docSource.sklDocNumber;
 
   const avgReportDocNumber = useMemo(() => {
     return formatCorrespondenceDocumentNumber(
@@ -276,29 +354,15 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
     );
   }, [school, currentStudent, currentStudentOrderIndex]);
 
-  const sklDecisionNo = useMemo(() => {
-    return formatCorrespondenceDocumentNumber(
-      school.sklDecisionNumber,
-      '421.3/SK/SMPN1-R/VI/2026/088',
-      currentStudent,
-      school,
-      currentStudentOrderIndex
-    );
-  }, [school, currentStudent, currentStudentOrderIndex]);
+  const sklDecisionNo = docSource.sklDecisionNumber;
 
   const sklDecisionDate = useMemo(() => {
-    return formatIndonesianTitleDate(
-      school.sklDecisionDate || school.graduationDate,
-      '2 Juni 2026'
-    );
-  }, [school.sklDecisionDate, school.graduationDate]);
+    return formatIndonesianTitleDate(docSource.sklDecisionDate, '2 Juni 2026');
+  }, [docSource.sklDecisionDate]);
 
   const graduationDateDisplay = useMemo(() => {
-    return formatIndonesianTitleDate(
-      currentStudent?.graduationDate || school.graduationDate,
-      '2 Juni 2026'
-    );
-  }, [currentStudent, school.graduationDate]);
+    return formatIndonesianTitleDate(docSource.graduationDate, '2 Juni 2026');
+  }, [docSource.graduationDate]);
 
   const avgReportSignDateDisplay = useMemo(() => {
     return formatIndonesianTitleDate(
@@ -322,9 +386,18 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
     return `${raw} Kecamatan ${school.kecamatan || 'Rangsang'}`;
   }, [school.address, school.kecamatan]);
 
-  const signPlace = school.transcriptSignPlace || school.reportPlace || 'Tanjungsamak';
-  const headmasterName = school.transcriptHeadmasterName || school.headmasterName || 'KAMARUDDIN, S.Pd';
-  const headmasterNip = school.transcriptHeadmasterNip || school.headmasterNip || '197104241997081001';
+  const signPlace =
+    activeTab === 'skl'
+      ? effectiveSchool.transcriptSignPlace || effectiveSchool.reportPlace || 'Tanjungsamak'
+      : school.transcriptSignPlace || school.reportPlace || 'Tanjungsamak';
+  const headmasterName =
+    activeTab === 'skl'
+      ? effectiveSchool.transcriptHeadmasterName || effectiveSchool.headmasterName || 'KAMARUDDIN, S.Pd'
+      : school.transcriptHeadmasterName || school.headmasterName || 'KAMARUDDIN, S.Pd';
+  const headmasterNip =
+    activeTab === 'skl'
+      ? effectiveSchool.transcriptHeadmasterNip || effectiveSchool.headmasterNip || '197104241997081001'
+      : school.transcriptHeadmasterNip || school.headmasterNip || '197104241997081001';
   const schoolNameTitle = school.name || 'SMP Negeri 1 Rangsang';
   const npsn = school.npsn || '10400880';
   const kab = school.kabupaten || 'Kepulauan Meranti';
@@ -332,9 +405,15 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
   const kec = school.kecamatan || 'Rangsang';
 
   const mlRow = officialComputation.rows.find((r) => r.isMuatanLokalParent);
-  const ml1Label = school.muatanLokal1Label?.trim() || 'Budaya Melayu Kab. Kepulauan Meranti';
-  const ml2Label = school.muatanLokal2Label?.trim() || '.....................';
-  const ml3Label = school.muatanLokal3Label?.trim() || '.....................';
+  const ml1Label =
+    (activeTab === 'skl' ? effectiveSchool.muatanLokal1Label : school.muatanLokal1Label)?.trim() ||
+    'Budaya Melayu Kab. Kepulauan Meranti';
+  const ml2Label =
+    (activeTab === 'skl' ? effectiveSchool.muatanLokal2Label : school.muatanLokal2Label)?.trim() ||
+    '.....................';
+  const ml3Label =
+    (activeTab === 'skl' ? effectiveSchool.muatanLokal3Label : school.muatanLokal3Label)?.trim() ||
+    '.....................';
 
   const parentNameDisplay = (
     currentStudent?.fatherName ||
@@ -358,7 +437,8 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
         classrooms,
         subjects,
         scores,
-        orderIndex: currentStudentOrderIndex
+        orderIndex: currentStudentOrderIndex,
+        graduationSnapshots
       };
       if (activeTab === 'skl') {
         await generateSKLPDF(opts);
@@ -370,8 +450,9 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
     }
   };
 
-  const handleDownloadBatchPDF = async () => {
+  const executeBatchDownloadPDF = async () => {
     if (filteredStudents.length === 0) return;
+    setShowBulkPrintWarning(false);
     setIsExportingBatchPdf(true);
     try {
       const selectedClassObj =
@@ -381,7 +462,8 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
         classroom: selectedClassObj,
         classrooms,
         subjects,
-        scores
+        scores,
+        graduationSnapshots
       };
       if (activeTab === 'skl') {
         await generateBatchSKLPDF(filteredStudents, opts);
@@ -391,6 +473,15 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
     } finally {
       setIsExportingBatchPdf(false);
     }
+  };
+
+  const handleDownloadBatchPDF = () => {
+    if (filteredStudents.length === 0) return;
+    if (incompleteBatchItems.length > 0) {
+      setShowBulkPrintWarning(true);
+      return;
+    }
+    void executeBatchDownloadPDF();
   };
 
   return (
@@ -894,6 +985,23 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
               </button>
             </div>
           </form>
+
+          {activeTab === 'skl' && (
+            <div className="pt-4 border-t border-slate-800">
+              <GraduationSnapshotPanel
+                school={school}
+                students={students}
+                classrooms={classrooms}
+                subjects={subjects}
+                scores={scores}
+                snapshots={graduationSnapshots}
+                currentUser={currentUser}
+                darkSurface
+                onLockSnapshot={onLockGraduationSnapshot}
+                onUnlockSnapshot={onUnlockGraduationSnapshot}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -936,9 +1044,16 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
             >
               {filteredStudents.map((std) => {
                 const cls = classrooms.find((c) => c.id === std.classId);
+                const comp = completenessByStudentId.get(std.id);
+                const statusTag =
+                  comp?.status === 'complete'
+                    ? 'Lengkap'
+                    : comp?.status === 'missing_us'
+                    ? 'Belum US'
+                    : 'Kosong';
                 return (
                   <option key={std.id} value={std.id}>
-                    {std.name} ({std.nisn || std.nis}) - {cls?.name || '-'}
+                    {std.name} ({std.nisn || std.nis}) - {cls?.name || '-'} [{statusTag}]
                   </option>
                 );
               })}
@@ -949,24 +1064,45 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
 
       {/* Summary Info Bar */}
       {currentStudent && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-3 print:hidden">
-          <div className="flex items-center gap-2">
-            <Info className="w-4 h-4 text-blue-400 shrink-0" />
-            <span>
-              {activeTab === 'skl' ? (
-                <>
-                  Sumber Nilai SKL: <strong className="text-white">Perhitungan Transkrip Nilai Resmi (11 Mapel)</strong> • SK Kelulusan: <strong className="text-blue-300">{sklDecisionNo}</strong> ({sklDecisionDate})
-                </>
-              ) : (
-                <>
-                  Sumber Nilai Rata-Rata: <strong className="text-white">Rerata Nilai Rapor Semester I – V</strong> • Tahun Pelajaran: <strong className="text-emerald-300">{school.activeAcademicYear || '2026/2027'}</strong> • SNPDB Tahun: <strong className="text-emerald-300">{snpdbYear}</strong>
-                </>
+        <div className="space-y-2.5 print:hidden">
+          {activeTab === 'skl' && docSource.isLocked && docSource.snapshot && (
+            <div className="bg-emerald-950/70 border border-emerald-700/80 rounded-xl px-4 py-2.5 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>
+                  Arsip Terkunci: <strong>{docSource.snapshot.label}</strong> • SKL ini membaca salinan permanen (read-only) sehingga tidak terpengaruh perubahan rumus, tahun ajaran, atau nomor surat aktif.
+                </span>
+              </div>
+              <span className="text-[11px] font-mono text-emerald-300">
+                No. SK: {docSource.sklDecisionNumber}
+              </span>
+            </div>
+          )}
+
+          <div className="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Info className="w-4 h-4 text-blue-400 shrink-0" />
+              <span>
+                {activeTab === 'skl' ? (
+                  <>
+                    Sumber Nilai SKL: <strong className="text-white">{docSource.isLocked ? 'Snapshot Kelulusan Terkunci' : 'Perhitungan Transkrip Nilai Resmi (11 Mapel)'}</strong> • SK Kelulusan: <strong className="text-blue-300">{sklDecisionNo}</strong> ({sklDecisionDate})
+                  </>
+                ) : (
+                  <>
+                    Sumber Nilai Rata-Rata: <strong className="text-white">Rerata Nilai Rapor Semester I – V</strong> • Tahun Pelajaran: <strong className="text-emerald-300">{school.activeAcademicYear || '2026/2027'}</strong> • SNPDB Tahun: <strong className="text-emerald-300">{snpdbYear}</strong>
+                  </>
+                )}
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              {currentStudentCompleteness && (
+                <ScoreCompletenessBadge result={currentStudentCompleteness} darkSurface />
               )}
-            </span>
+              <span className="text-[11px] text-slate-400 hidden lg:inline">
+                Pratinjau &amp; cetak selalu kertas putih.
+              </span>
+            </div>
           </div>
-          <span className="text-[11px] text-slate-400">
-            Pratinjau &amp; hasil cetak menggunakan kertas putih (mode terang).
-          </span>
         </div>
       )}
 
@@ -1320,6 +1456,15 @@ export const PersuratanKelulusanView: React.FC<PersuratanKelulusanViewProps> = (
           </div>
         </div>
       )}
+
+      <BulkPrintWarningModal
+        open={showBulkPrintWarning}
+        documentLabel={activeTab === 'skl' ? 'SKL Kolektif' : 'Surat Nilai Rata-Rata Rapor Kolektif'}
+        totalStudents={filteredStudents.length}
+        incompleteItems={incompleteBatchItems}
+        onCancel={() => setShowBulkPrintWarning(false)}
+        onProceed={() => void executeBatchDownloadPDF()}
+      />
     </div>
   );
 };

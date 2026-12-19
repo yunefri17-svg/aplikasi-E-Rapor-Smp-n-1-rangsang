@@ -13,8 +13,13 @@ import {
   User as UserIcon,
   Users,
   History,
-  Camera
+  Camera,
+  AlertTriangle
 } from 'lucide-react';
+import {
+  checkStudentIdentityConsistency,
+  findDuplicateNisnStudent
+} from '../utils/dataValidationHelper';
 import { exportStudentsToExcel } from '../services/excelService';
 import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
 import { sortClassrooms, parseClassroomRank } from '../utils/classroomSort';
@@ -106,6 +111,7 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
   const [activeTab, setActiveTab] = useState<StudentFormTab>('identitas');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState('');
+  const [formValidationError, setFormValidationError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isWaliKelas) {
@@ -221,6 +227,7 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
     });
     setOriginalRawDob('');
     setPhotoError('');
+    setFormValidationError(null);
     setActiveTab('identitas');
     setIsEditMode(false);
     setIsModalOpen(true);
@@ -257,6 +264,7 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
       photoUrl: s.photoUrl ?? ''
     });
     setPhotoError('');
+    setFormValidationError(null);
     setActiveTab('identitas');
     setIsEditMode(true);
     setIsModalOpen(true);
@@ -278,14 +286,47 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
     }
   };
 
+  const duplicateNisnMatch = useMemo(() => {
+    if (!editingStudent) return null;
+    return findDuplicateNisnStudent(
+      editingStudent.nisn,
+      students,
+      classrooms,
+      isEditMode ? editingStudent.id : undefined
+    );
+  }, [editingStudent, students, classrooms, isEditMode]);
+
+  const identityCheck = useMemo(() => {
+    if (!editingStudent) return null;
+    return checkStudentIdentityConsistency(
+      editingStudent,
+      editingStudent.dob || originalRawDob
+    );
+  }, [editingStudent, originalRawDob]);
+
   const handleModalSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStudent) return;
+    const cleanNisn = (editingStudent.nisn || '').replace(/\s+/g, '').trim();
+    const dup = findDuplicateNisnStudent(
+      cleanNisn,
+      students,
+      classrooms,
+      isEditMode ? editingStudent.id : undefined
+    );
+    if (dup) {
+      setFormValidationError(
+        `NISN ${cleanNisn} sudah terdaftar atas nama ${dup.student.name} (${dup.classLabel}). Simpan dibatalkan untuk mencegah data ganda.`
+      );
+      setActiveTab('identitas');
+      return;
+    }
+    setFormValidationError(null);
     const cleaned: Student = {
       ...editingStudent,
       name: (editingStudent.name || '').trim(),
       nis: (editingStudent.nis || '').trim(),
-      nisn: (editingStudent.nisn || '').trim(),
+      nisn: cleanNisn,
       nik: (editingStudent.nik || '').replace(/\s+/g, '').trim(),
       pob: (editingStudent.pob || '').trim(),
       address: (editingStudent.address || '').trim(),
@@ -450,7 +491,21 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
                         <div className="text-[11px] text-slate-500">NIK: {std.nik?.trim() || '-'}</div>
                       </td>
                       <td className="px-3.5 py-3">
-                        <div className="font-bold text-slate-900 text-[13px]">{std.name}</div>
+                        <div className="font-bold text-slate-900 text-[13px] flex items-center gap-1.5">
+                          <span>{std.name}</span>
+                          {(() => {
+                            const rowCheck = checkStudentIdentityConsistency(std);
+                            if (!rowCheck.hasWarnings) return null;
+                            return (
+                              <span
+                                title={rowCheck.warningMessages.join(' | ')}
+                                className="inline-flex items-center text-amber-600 shrink-0"
+                              >
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                              </span>
+                            );
+                          })()}
+                        </div>
                         <div className="text-[11px] text-slate-500 truncate max-w-xs">
                           {std.address || '-'}
                         </div>
@@ -613,6 +668,28 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
 
             <form onSubmit={handleModalSubmit} className="flex flex-col flex-1 overflow-hidden text-xs">
               <div className="p-6 overflow-y-auto space-y-5 flex-1">
+                {(formValidationError || duplicateNisnMatch) && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-2 text-xs font-semibold">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>
+                      {formValidationError ||
+                        `NISN ${(editingStudent.nisn || '').trim()} sudah terdaftar atas nama ${duplicateNisnMatch?.student.name} (${duplicateNisnMatch?.classLabel}). Gunakan NISN lain agar tidak ganda.`}
+                    </span>
+                  </div>
+                )}
+
+                {identityCheck?.hasWarnings && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2 text-[11px]">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-bold">Catatan Konsistensi Identitas:</div>
+                      {identityCheck.warningMessages.map((msg, i) => (
+                        <div key={i}>• {msg}</div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {activeTab === 'identitas' && (
                   <div className="space-y-4">
                     {/* Photo + Core ID row */}
@@ -1152,7 +1229,8 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-xs cursor-pointer"
+                    disabled={Boolean(duplicateNisnMatch)}
+                    className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold shadow-xs cursor-pointer"
                   >
                     Simpan Data Siswa
                   </button>
