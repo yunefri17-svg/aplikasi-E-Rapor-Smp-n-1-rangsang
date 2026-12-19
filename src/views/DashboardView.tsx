@@ -574,7 +574,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div className="text-xs font-bold text-amber-700">Asesmen Sumatif</div>
               </button>
               <button
-                onClick={() => onNavigate('pengolahan-nilai-akhir')}
+                onClick={() => onNavigate('pengolahan-nilai-tabel')}
                 className="p-3 bg-white rounded-xl border border-indigo-200 hover:border-indigo-400 hover:shadow-sm transition text-left"
               >
                 <div className="text-[10px] font-bold text-slate-400 uppercase mb-1">Sinkronisasi</div>

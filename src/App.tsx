@@ -198,7 +198,6 @@ import { PenilaianHarianView } from './views/PenilaianHarianView';
 import { AsesmenFormatifView } from './views/AsesmenFormatifView';
 import { AsesmenSumatifView } from './views/AsesmenSumatifView';
 import { PengolahanNilaiTabelView } from './views/PengolahanNilaiTabelView';
-import { PengolahanNilaiAkhirView } from './views/PengolahanNilaiAkhirView';
 
 // Modul Penilaian Kokurikuler (e-Rapor SMP Kemendikdasmen 2025.2 / BSKAP 058/H/KR/2025)
 import { KokurikulerDataView } from './views/kokurikuler/KokurikulerDataView';
@@ -221,6 +220,7 @@ export default function App() {
     try {
       const saved = localStorage.getItem('erapor_active_menu');
       if (saved === 'rekap-nilai') return 'leger-nilai';
+      if (saved === 'pengolahan-nilai-akhir') return 'pengolahan-nilai-tabel';
       if (saved) return saved as MenuId;
     } catch {}
     return 'dashboard';
@@ -5425,33 +5425,6 @@ export default function App() {
               lastSaveStatus={lastSaveStatus}
               onSaveSpreadsheetBatch={handleSaveSpreadsheetBatch}
               onConfirmExcelImport={handleConfirmExcelImport}
-            />
-          )}
-
-          {activeMenu === 'pengolahan-nilai-akhir' && (
-            <PengolahanNilaiAkhirView
-              classrooms={db.classrooms}
-              students={db.students}
-              subjects={db.subjects}
-              learningObjectives={db.learningObjectives}
-              learningChapters={db.learningChapters || []}
-              formativeAssessments={db.formativeAssessments || EMPTY_ARRAY}
-              summativeAssessments={db.summativeAssessments || EMPTY_ARRAY}
-              kktpConfigs={db.kktpConfigs || EMPTY_ARRAY}
-              finalScoreConfigs={db.finalScoreConfigs || EMPTY_ARRAY}
-              scores={db.scores}
-              descriptionBank={db.descriptionBank}
-              assessmentPolicy={db.assessmentPolicy || DEFAULT_ASSESSMENT_POLICY}
-              onSaveScores={handleSaveScores}
-              onConfirmExcelImport={handleConfirmExcelImport}
-              onSaveConfig={handleSaveFinalScoreConfig}
-              onNavigateToDescriptions={() => handleSelectMenu('deskripsi-nilai')}
-              currentUser={effectiveUser}
-              teachingAssignments={db.teachingAssignments || EMPTY_ARRAY}
-              teachers={db.teachers}
-              academicYear={db.schoolProfile.activeAcademicYear}
-              semester={db.schoolProfile.activeSemester}
-              curricula={db.curricula}
             />
           )}
 

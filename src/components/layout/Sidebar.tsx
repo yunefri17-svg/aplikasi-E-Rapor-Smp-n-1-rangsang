@@ -69,7 +69,6 @@ export type MenuId =
   | 'pengolahan-nilai-tabel'
   | 'kktp-config'
   | 'penilaian-harian'
-  | 'pengolahan-nilai-akhir'
   | 'kokurikuler-kelompok'
   | 'kokurikuler-kegiatan'
   | 'kokurikuler-profil'
@@ -149,8 +148,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { id: 'penilaian-harian', label: 'Penilaian Harian', icon: ClipboardList, roles: ['admin', 'guru', 'walikelas', 'kepsek'] },
         { id: 'asesmen-formatif', label: '13. Asesmen Formatif', icon: ClipboardList, roles: ['admin', 'guru', 'walikelas'] },
         { id: 'asesmen-sumatif', label: '14. Asesmen Sumatif', icon: Award, roles: ['admin', 'guru', 'walikelas'] },
-        { id: 'pengolahan-nilai-tabel', label: '15. Pengolahan Nilai (Tabel)', icon: FileSpreadsheet, roles: ['admin', 'guru', 'walikelas', 'kepsek'] },
-        { id: 'pengolahan-nilai-akhir', label: '16. Pengolahan Nilai Akhir', icon: Calculator, roles: ['admin', 'guru', 'walikelas'] }
+        { id: 'pengolahan-nilai-tabel', label: '15. Pengolahan Nilai (Tabel)', icon: FileSpreadsheet, roles: ['admin', 'guru', 'walikelas', 'kepsek'] }
       ]
     },
     {
