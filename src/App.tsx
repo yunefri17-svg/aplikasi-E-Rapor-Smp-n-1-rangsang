@@ -2317,6 +2317,51 @@ export default function App() {
     logActivity(currentUser, 'Impor Siswa Dapodik', `Berhasil mengimpor ${stampedStudents.length} siswa baru.`);
   };
 
+  const handleBatchUpdateStudents = (updatedStudents: Student[], scopeLabel: string = 'Data Siswa') => {
+    if (effectiveUser.role !== 'admin') {
+      pushAlert('error', 'Akses ditolak: Hanya Administrator yang dapat memperbarui data siswa secara massal.');
+      return;
+    }
+    if (!updatedStudents || updatedStudents.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    const updateMap = new Map<string, Student>();
+    updatedStudents.forEach((s) => {
+      updateMap.set(s.id, { ...s, updatedAt: nowIso });
+    });
+
+    const changedForCloud: Student[] = [];
+    markPendingMasterCollection('students');
+    updateDbAndSave(
+      (prev) => ({
+        ...prev,
+        students: prev.students.map((existing) => {
+          const next = updateMap.get(existing.id);
+          if (!next) return existing;
+          changedForCloud.push(next);
+          return next;
+        })
+      }),
+      true
+    );
+
+    if (changedForCloud.length > 0) {
+      saveBatchToFirestoreDirect('students', changedForCloud)
+        .then((res) => {
+          if (res.success) {
+            clearPendingMasterCollection('students');
+            bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+          }
+        })
+        .catch(() => {});
+      logActivity(
+        currentUser,
+        `Perbarui Massal (${scopeLabel})`,
+        `Memperbarui ${changedForCloud.length} data siswa yang sudah ada tanpa membuat duplikat.`
+      );
+    }
+  };
+
   // Handlers for Classrooms
   const handleSaveClassroom = (classroom: Classroom) => {
     const stamped: Classroom = { ...classroom, updatedAt: new Date().toISOString() };
@@ -5938,6 +5983,7 @@ export default function App() {
                 subjects={db.subjects}
                 scores={db.scores}
                 onImportStudents={handleImportStudents}
+                onUpdateExistingStudents={handleBatchUpdateStudents}
                 currentUser={effectiveUser}
               />
             ) : (

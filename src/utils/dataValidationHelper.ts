@@ -359,3 +359,184 @@ export const getCanonicalSubjectLabelById = (subjectId: string, subjects: Subjec
   });
   return match?.label || subjects.find((s) => s.id === subjectId)?.name || subjectId;
 };
+
+export type StudentImportUpdateScope = 'nik_only' | 'filled_fields';
+
+export interface NormalizeNikResult {
+  value: string;
+  warning?: string;
+  isScientific?: boolean;
+}
+
+/**
+ * Normalizes a raw NIK cell value from Excel or form input.
+ * Rejects scientific notation (Excel float truncation) and non-numeric strings.
+ */
+export const normalizeNikInput = (raw: unknown): NormalizeNikResult => {
+  if (raw === null || raw === undefined) return { value: '' };
+  const rawStr = String(raw).trim();
+  if (!rawStr || rawStr === '-') return { value: '' };
+
+  if (/[eE][+-]?\d+/.test(rawStr)) {
+    return {
+      value: '',
+      isScientific: true,
+      warning: `NIK "${rawStr}" terbaca sebagai notasi ilmiah Excel. Ubah format kolom NIK ke Text agar 16 digit tidak rusak.`
+    };
+  }
+
+  // Strip leading Excel text apostrophe, whitespace, dashes, dots
+  const stripped = rawStr.replace(/^'+/, '').replace(/[\s.\-]/g, '');
+  if (!stripped) return { value: '' };
+
+  if (!/^\d+$/.test(stripped)) {
+    return {
+      value: '',
+      warning: `NIK "${rawStr}" mengandung karakter selain angka dan dilewati.`
+    };
+  }
+
+  if (stripped.length !== 16) {
+    return {
+      value: stripped,
+      warning: `NIK "${stripped}" memiliki ${stripped.length} digit (standar Dukcapil 16 digit).`
+    };
+  }
+
+  return { value: stripped };
+};
+
+export interface StudentFieldChange {
+  field: keyof Student;
+  label: string;
+  oldValue: string;
+  newValue: string;
+}
+
+export interface MergeStudentUpdateResult {
+  updated: Student;
+  changes: StudentFieldChange[];
+  warnings: string[];
+}
+
+const isPlaceholderText = (val: unknown): boolean => {
+  if (val === null || val === undefined) return true;
+  const s = String(val).trim();
+  return !s || s === '-' || s.toLowerCase() === 'null';
+};
+
+const UPDATEABLE_STUDENT_FIELDS: { field: keyof Student; label: string }[] = [
+  { field: 'nis', label: 'NIS' },
+  { field: 'name', label: 'Nama Lengkap' },
+  { field: 'gender', label: 'JK' },
+  { field: 'pob', label: 'Tempat Lahir' },
+  { field: 'dob', label: 'Tanggal Lahir' },
+  { field: 'religion', label: 'Agama' },
+  { field: 'address', label: 'Alamat' },
+  { field: 'homePhone', label: 'Telp Rumah' },
+  { field: 'familyStatus', label: 'Status Keluarga' },
+  { field: 'childOrder', label: 'Anak Ke-' },
+  { field: 'bodyWeight', label: 'BB (kg)' },
+  { field: 'bodyHeight', label: 'TB (cm)' },
+  { field: 'fatherName', label: 'Nama Ayah' },
+  { field: 'fatherJob', label: 'Pekerjaan Ayah' },
+  { field: 'motherName', label: 'Nama Ibu' },
+  { field: 'motherJob', label: 'Pekerjaan Ibu' },
+  { field: 'parentAddress', label: 'Alamat Orang Tua' },
+  { field: 'parentPhone', label: 'No HP Orang Tua' },
+  { field: 'guardianName', label: 'Nama Wali' },
+  { field: 'guardianJob', label: 'Pekerjaan Wali' },
+  { field: 'guardianPhone', label: 'No HP Wali' },
+  { field: 'guardianAddress', label: 'Alamat Wali' },
+  { field: 'previousSchool', label: 'Asal Sekolah' },
+  { field: 'acceptedClass', label: 'Kelas Awal' },
+  { field: 'acceptedDate', label: 'Tanggal Diterima' },
+  { field: 'entryYear', label: 'Angkatan' },
+  { field: 'gradeLevel', label: 'Tingkat' },
+  { field: 'admissionScore', label: 'Nilai Masuk' },
+  { field: 'exitDate', label: 'Tanggal Keluar' },
+  { field: 'diplomaNumber', label: 'Nomor Ijazah' },
+  { field: 'graduationDate', label: 'Tanggal Kelulusan' },
+  { field: 'notes', label: 'Keterangan' },
+  { field: 'classId', label: 'Rombel' },
+  { field: 'status', label: 'Status' }
+];
+
+/**
+ * Safely merges incoming Excel data into an existing Student record without duplicating
+ * or wiping existing populated fields when Excel cells are empty/placeholder.
+ * Preserves immutable/linked fields: id, nisn, photoUrl, usScores, usUpdatedAt.
+ */
+export const mergeStudentUpdateFromImport = (
+  existing: Student,
+  incoming: Partial<Student>,
+  scope: StudentImportUpdateScope = 'nik_only'
+): MergeStudentUpdateResult => {
+  const updated: Student = { ...existing };
+  const changes: StudentFieldChange[] = [];
+  const warnings: string[] = [];
+
+  // Always check NIK safely in both scopes
+  if (incoming.nik !== undefined && !isPlaceholderText(incoming.nik)) {
+    const nikRes = normalizeNikInput(incoming.nik);
+    if (nikRes.warning) warnings.push(nikRes.warning);
+
+    const existingNik = String(existing.nik || '').trim();
+    const existingIsValid16 = /^\d{16}$/.test(existingNik);
+
+    if (nikRes.value) {
+      if (existingIsValid16 && nikRes.value.length !== 16) {
+        warnings.push(
+          `NIK lama (${existingNik}) dipertahankan karena nilai baru "${nikRes.value}" tidak 16 digit.`
+        );
+      } else if (existingNik !== nikRes.value) {
+        updated.nik = nikRes.value;
+        changes.push({
+          field: 'nik',
+          label: 'NIK',
+          oldValue: existingNik || '(kosong)',
+          newValue: nikRes.value
+        });
+      }
+    }
+  }
+
+  if (scope === 'filled_fields') {
+    UPDATEABLE_STUDENT_FIELDS.forEach(({ field, label }) => {
+      const rawNext = incoming[field];
+      if (rawNext === undefined || rawNext === null) return;
+
+      // Never wipe populated fields with empty string or "-"
+      if (typeof rawNext === 'string' && isPlaceholderText(rawNext)) return;
+      if (typeof rawNext === 'number' && !Number.isFinite(rawNext)) return;
+
+      // Never overwrite a real diploma number with the default placeholder
+      if (
+        field === 'diplomaNumber' &&
+        String(rawNext).trim() === '(Belum Terbit)' &&
+        !isPlaceholderText(existing.diplomaNumber) &&
+        String(existing.diplomaNumber).trim() !== '(Belum Terbit)'
+      ) {
+        return;
+      }
+
+      const nextVal = typeof rawNext === 'string' ? rawNext.trim() : rawNext;
+      const curRaw = existing[field];
+      const curStr = curRaw === undefined || curRaw === null ? '' : String(curRaw).trim();
+      const nextStr = String(nextVal).trim();
+
+      if (curStr !== nextStr) {
+        (updated as unknown as Record<string, unknown>)[field] = nextVal;
+        changes.push({
+          field,
+          label,
+          oldValue: field === 'dob' ? (curStr ? formatDisplayDate(curStr) : '(kosong)') : curStr || '(kosong)',
+          newValue: field === 'dob' ? formatDisplayDate(nextStr) : nextStr
+        });
+      }
+    });
+  }
+
+  return { updated, changes, warnings };
+};
+

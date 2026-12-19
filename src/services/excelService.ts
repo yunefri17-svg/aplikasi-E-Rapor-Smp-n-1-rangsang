@@ -40,6 +40,7 @@ import {
   resolveSubjectForTranscriptDef,
   roundToTwoDecimals
 } from '../utils/transcriptHelper';
+import { normalizeNikInput } from '../utils/dataValidationHelper';
 
 // 1. Export Students to Excel
 export const exportStudentsToExcel = (
@@ -191,6 +192,10 @@ export interface ParseStudentResult {
   totalRows: number;
 }
 
+export interface ParseStudentOptions {
+  mode?: 'add' | 'update';
+}
+
 const pickRowText = (row: Record<string, any>, keys: string[]): string => {
   for (const key of keys) {
     const val = row[key];
@@ -201,7 +206,22 @@ const pickRowText = (row: Record<string, any>, keys: string[]): string => {
   return '';
 };
 
-export const parseStudentExcelFile = async (file: File, classrooms: Classroom[]): Promise<ParseStudentResult> => {
+const pickRowRaw = (row: Record<string, any>, keys: string[]): unknown => {
+  for (const key of keys) {
+    if (row[key] !== undefined && row[key] !== null && String(row[key]).trim() !== '') {
+      return row[key];
+    }
+  }
+  return undefined;
+};
+
+export const parseStudentExcelFile = async (
+  file: File,
+  classrooms: Classroom[],
+  options?: ParseStudentOptions
+): Promise<ParseStudentResult> => {
+  const mode = options?.mode || 'add';
+
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -234,33 +254,145 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
 
         rows.forEach((row, idx) => {
           const rowNum = idx + 2; // header is row 1
-          const nisn = pickRowText(row, ['NISN', 'nisn']).replace(/\s+/g, '');
+          const nisn = pickRowText(row, ['NISN', 'nisn']).replace(/^'+/, '').replace(/\s+/g, '');
           const name = pickRowText(row, ['NAMA_LENGKAP', 'NAMA', 'nama', 'Nama']);
-          const jk = (pickRowText(row, ['JK', 'jk', 'Jenis_Kelamin', 'JENIS_KELAMIN']) || 'L').toUpperCase();
+          const rawJk = pickRowText(row, ['JK', 'jk', 'Jenis_Kelamin', 'JENIS_KELAMIN']).toUpperCase();
           const rawClassInput = pickRowText(row, ['KELAS', 'kelas', 'Rombel', 'ROMBEL']).toLowerCase();
 
-          if (!name) {
+          if (mode === 'add' && !name) {
             errors.push(`Baris ${rowNum}: Nama siswa kosong.`);
             return;
           }
 
+          const rowLabel = name || `NISN ${nisn || '-'}`;
+
           if (!nisn || !/^\d{8,12}$/.test(nisn)) {
-            errors.push(`Baris ${rowNum} (${name}): Format NISN '${nisn}' tidak valid (harus angka 10 digit).`);
+            errors.push(`Baris ${rowNum} (${rowLabel}): Format NISN '${nisn}' tidak valid (harus angka 10 digit).`);
             return;
           }
 
           if (nisn.length !== 10) {
-            warnings.push(`Baris ${rowNum} (${name}): Panjang NISN '${nisn}' bukan 10 digit (${nisn.length} digit).`);
+            warnings.push(`Baris ${rowNum} (${rowLabel}): Panjang NISN '${nisn}' bukan 10 digit (${nisn.length} digit).`);
           }
 
           const dupInFile = seenNisnInFile.get(nisn);
           if (dupInFile) {
             errors.push(
-              `Baris ${rowNum} (${name}): NISN ganda '${nisn}' di dalam file Excel (sama dengan baris ${dupInFile.rowNum} - ${dupInFile.name}).`
+              `Baris ${rowNum} (${rowLabel}): NISN ganda '${nisn}' di dalam file Excel (sama dengan baris ${dupInFile.rowNum} - ${dupInFile.name}).`
             );
             return;
           }
-          seenNisnInFile.set(nisn, { name, rowNum });
+          seenNisnInFile.set(nisn, { name: rowLabel, rowNum });
+
+          const rawNik = pickRowRaw(row, ['NIK', 'nik', 'Nik', 'NO_NIK', 'no_nik']);
+          const nikResult = normalizeNikInput(rawNik);
+          if (nikResult.warning) {
+            warnings.push(`Baris ${rowNum} (${rowLabel}): ${nikResult.warning}`);
+          }
+
+          const rawDobInput =
+            row.TANGGAL_LAHIR ??
+            row.tanggal_lahir ??
+            row['Tanggal Lahir'] ??
+            row.TGL_LAHIR ??
+            row.tgl_lahir;
+          const normalizedDob = normalizeDateToIso(rawDobInput);
+          const rawDobText = rawDobInput !== undefined && rawDobInput !== null ? String(rawDobInput).trim() : '';
+
+          if (mode === 'update') {
+            // Update mode: ONLY attach non-empty real values — never inject parser fallbacks
+            if (rawDobText && !normalizedDob) {
+              warnings.push(
+                `Baris ${rowNum} (${rowLabel}): Tanggal lahir '${rawDobText}' tidak sesuai format tgl-bln-thn (kolom tanggal lahir dilewati).`
+              );
+            }
+
+            const partial: Partial<Student> = { nisn };
+            if (nikResult.value) partial.nik = nikResult.value;
+            const nisVal = pickRowText(row, ['NIS', 'nis']);
+            if (nisVal) partial.nis = nisVal;
+            if (name) partial.name = name;
+            if (rawJk === 'L' || rawJk === 'P' || rawJk.startsWith('LAKI') || rawJk.startsWith('PEREMP')) {
+              partial.gender = rawJk.startsWith('P') ? 'P' : 'L';
+            }
+            const pobVal = pickRowText(row, ['TEMPAT_LAHIR', 'tempat_lahir', 'Tempat Lahir']);
+            if (pobVal) partial.pob = pobVal;
+            if (normalizedDob) partial.dob = normalizedDob;
+            const relVal = pickRowText(row, ['AGAMA', 'agama', 'Agama']);
+            if (relVal) partial.religion = relVal as Student['religion'];
+            const addrVal = pickRowText(row, ['ALAMAT_TINGGAL', 'ALAMAT', 'alamat', 'Alamat']);
+            if (addrVal) partial.address = addrVal;
+            const homePhone = pickRowText(row, ['TELP_RUMAH', 'NO_TELP_RUMAH', 'telp_rumah']);
+            if (homePhone) partial.homePhone = homePhone;
+            const familyStatus = pickRowText(row, ['STATUS_KELUARGA', 'STATUS_DLM_KELUARGA', 'status_keluarga']);
+            if (familyStatus) partial.familyStatus = familyStatus;
+            const childOrder = pickRowText(row, ['ANAK_KE', 'anak_ke', 'Anak Ke-']);
+            if (childOrder) partial.childOrder = childOrder;
+            const bbVal = pickRowText(row, ['BB_KG', 'BB', 'BERAT_BADAN', 'Berat Badan', 'berat_badan']);
+            if (bbVal) partial.bodyWeight = bbVal;
+            const tbVal = pickRowText(row, ['TB_CM', 'TB', 'TINGGI_BADAN', 'Tinggi Badan', 'tinggi_badan']);
+            if (tbVal) partial.bodyHeight = tbVal;
+            const fatherName = pickRowText(row, ['NAMA_AYAH', 'ayah', 'Nama Ayah']);
+            if (fatherName && fatherName !== '-') partial.fatherName = fatherName;
+            const motherName = pickRowText(row, ['NAMA_IBU', 'ibu', 'Nama Ibu']);
+            if (motherName && motherName !== '-') partial.motherName = motherName;
+            const fatherJob = pickRowText(row, ['PEKERJAAN_AYAH', 'pekerjaan_ayah', 'Pekerjaan Ayah']);
+            if (fatherJob && fatherJob !== '-') partial.fatherJob = fatherJob;
+            const motherJob = pickRowText(row, ['PEKERJAAN_IBU', 'pekerjaan_ibu', 'Pekerjaan Ibu']);
+            if (motherJob && motherJob !== '-') partial.motherJob = motherJob;
+            const parentAddress = pickRowText(row, ['ALAMAT_ORANGTUA', 'alamat_orangtua']);
+            if (parentAddress && parentAddress !== '-') partial.parentAddress = parentAddress;
+            const parentPhone = pickRowText(row, ['NO_HP_ORANGTUA', 'NO_HP', 'no_hp', 'No HP']);
+            if (parentPhone && parentPhone !== '-') partial.parentPhone = parentPhone;
+            const guardianName = pickRowText(row, ['NAMA_WALI', 'nama_wali', 'Nama Wali']);
+            if (guardianName && guardianName !== '-') partial.guardianName = guardianName;
+            const guardianJob = pickRowText(row, ['PEKERJAAN_WALI', 'pekerjaan_wali', 'Pekerjaan Wali']);
+            if (guardianJob && guardianJob !== '-') partial.guardianJob = guardianJob;
+            const guardianPhone = pickRowText(row, ['NO_HP_WALI', 'no_hp_wali', 'No HP Wali']);
+            if (guardianPhone && guardianPhone !== '-') partial.guardianPhone = guardianPhone;
+            const guardianAddress = pickRowText(row, ['ALAMAT_WALI', 'alamat_wali', 'Alamat Wali']);
+            if (guardianAddress && guardianAddress !== '-') partial.guardianAddress = guardianAddress;
+            const prevSchool = pickRowText(row, ['ASAL_SEKOLAH', 'SEKOLAH_ASAL', 'asal_sekolah', 'Asal Sekolah']);
+            if (prevSchool && prevSchool !== '-') partial.previousSchool = prevSchool;
+            const acceptedClass = pickRowText(row, ['KELAS_AWAL', 'DITERIMA_DI_KELAS', 'kelas_awal']);
+            if (acceptedClass && acceptedClass !== '-') partial.acceptedClass = acceptedClass;
+            const acceptedDate = pickRowText(row, ['TANGGAL_DITERIMA', 'TGL_DITERIMA', 'TANGGAL_MASUK', 'TGL_MASUK', 'Tanggal Diterima']);
+            if (acceptedDate && acceptedDate !== '-') partial.acceptedDate = acceptedDate;
+            const entryYear = pickRowText(row, ['ANGKATAN', 'TAHUN_MASUK', 'angkatan']);
+            if (entryYear && entryYear !== '-') partial.entryYear = entryYear;
+            const rawG = pickRowText(row, ['TINGKAT', 'tingkat', 'JENJANG']).toUpperCase();
+            if (rawG === 'VII' || rawG === '7') partial.gradeLevel = 'VII';
+            else if (rawG === 'VIII' || rawG === '8') partial.gradeLevel = 'VIII';
+            else if (rawG === 'IX' || rawG === '9') partial.gradeLevel = 'IX';
+            const rawSc = pickRowText(row, ['NILAI_MASUK', 'nilai_masuk', 'NILAI_SELEKSI', 'SKOR_SPMB']);
+            if (rawSc) {
+              const num = parseFloat(rawSc.replace(',', '.'));
+              if (Number.isFinite(num)) partial.admissionScore = num;
+            }
+            const exitDate = pickRowText(row, ['TANGGAL_KELUAR', 'TGL_KELUAR', 'TANGGAL_MUTASI', 'Tanggal Keluar']);
+            if (exitDate && exitDate !== '-') partial.exitDate = exitDate;
+            const diplomaNumber = pickRowText(row, ['NOMOR_IJAZAH', 'NO_IJAZAH', 'nomor_ijazah']);
+            if (diplomaNumber && diplomaNumber !== '-') partial.diplomaNumber = diplomaNumber;
+            const graduationDate = pickRowText(row, ['TANGGAL_KELULUSAN', 'TGL_LULUS', 'TGL_KELULUSAN', 'Tanggal Kelulusan']);
+            if (graduationDate && graduationDate !== '-') partial.graduationDate = graduationDate;
+            const notes = pickRowText(row, ['KETERANGAN', 'CATATAN', 'keterangan']);
+            if (notes && notes !== '-') partial.notes = notes;
+            if (rawClassInput && rawClassInput !== 'belum diplot' && rawClassInput !== 'belum-diplot' && rawClassInput !== 'unassigned') {
+              let matched = classNameToIdMap.get(rawClassInput);
+              if (!matched) matched = classNameToIdMap.get(rawClassInput.replace('kelas', '').trim());
+              if (matched) partial.classId = matched;
+            }
+            const rawStatus = pickRowText(row, ['STATUS', 'status']);
+            if (rawStatus === 'Aktif' || rawStatus === 'Mutasi' || rawStatus === 'Lulus' || rawStatus === 'Keluar') {
+              partial.status = rawStatus;
+            }
+
+            validStudents.push(partial);
+            return;
+          }
+
+          // Add mode (original behavior)
+          const jk = rawJk || 'L';
 
           // Robust matching: support explicit "Belum Diplot", exact name, without "kelas", then fallback
           let matchedClassId: string | undefined;
@@ -283,14 +415,6 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
               ? rawStatus
               : 'Aktif';
 
-          const rawDobInput =
-            row.TANGGAL_LAHIR ??
-            row.tanggal_lahir ??
-            row['Tanggal Lahir'] ??
-            row.TGL_LAHIR ??
-            row.tgl_lahir;
-          const normalizedDob = normalizeDateToIso(rawDobInput);
-          const rawDobText = rawDobInput !== undefined && rawDobInput !== null ? String(rawDobInput).trim() : '';
           if (!normalizedDob) {
             warnings.push(
               rawDobText
@@ -322,7 +446,7 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
             id: `std-imp-${Date.now()}-${idx}`,
             nis: pickRowText(row, ['NIS', 'nis']) || String(Math.floor(10000 + Math.random() * 90000)),
             nisn: nisn,
-            nik: pickRowText(row, ['NIK', 'nik', 'Nik', 'NO_NIK', 'no_nik']),
+            nik: nikResult.value,
             name: name,
             gender: jk.startsWith('P') ? 'P' : 'L',
             pob: pickRowText(row, ['TEMPAT_LAHIR', 'tempat_lahir', 'Tempat Lahir']) || 'Tanjung Samak',
