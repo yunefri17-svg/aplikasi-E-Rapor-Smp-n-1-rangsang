@@ -363,7 +363,7 @@ export function filterChangedRecords<T extends Record<string, any>>(
   });
 }
 
-export const DEFAULT_MASTER_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+export const DEFAULT_MASTER_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 export interface MasterSyncDecisionInput {
   forceRead: boolean;
@@ -658,4 +658,154 @@ export function countPendingSyncDocs(current: PendingSyncDocsMap): number {
     0
   );
 }
+
+export type CollectionSyncGroup = 'master' | 'operational' | 'school' | 'ignored';
+
+export const MASTER_SYNC_COLLECTIONS = new Set<string>([
+  'students',
+  'teachers',
+  'classrooms',
+  'subjects',
+  'curricula',
+  'users',
+  'teaching_assignments',
+  'extracurriculars',
+  'academic_years',
+  'student_mutations',
+  'student_achievements',
+  'kokurikuler_projects',
+  'kokurikuler_dimensions',
+  'kokurikuler_themes',
+  'description_bank',
+  'graduation_snapshots'
+]);
+
+export const OPERATIONAL_SYNC_COLLECTIONS = new Set<string>([
+  'assessment_scores',
+  'attendance',
+  'homeroom_notes',
+  'student_extracurriculars',
+  'assessments',
+  'formative_assessments',
+  'summative_assessments',
+  'kktp_configs',
+  'final_score_configs',
+  'kokurikuler_groups',
+  'kokurikuler_activities',
+  'kokurikuler_scores',
+  'kokurikuler_descriptions',
+  'summative_chapters',
+  'summative_plans',
+  'daily_assessments',
+  'assessment_policy',
+  'tombstones'
+]);
+
+export const IGNORED_SYNC_COLLECTIONS = new Set<string>([
+  'user_profiles',
+  'notifications',
+  'audit_logs',
+  'app_state'
+]);
+
+/**
+ * Classifies a Firestore collection name into its minimal invalidation group so
+ * saving one student/NIK never forces operational score scans and saving user_profiles
+ * or notifications never invalidates any device cache.
+ */
+export function classifyCollectionSyncGroup(collectionName: string): CollectionSyncGroup {
+  const clean = String(collectionName || '').trim();
+  if (!clean || IGNORED_SYNC_COLLECTIONS.has(clean)) return 'ignored';
+  if (clean === 'schools') return 'school';
+  if (MASTER_SYNC_COLLECTIONS.has(clean)) return 'master';
+  if (OPERATIONAL_SYNC_COLLECTIONS.has(clean)) return 'operational';
+  return 'operational';
+}
+
+export const DEFAULT_BOOT_CHECK_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
+
+/**
+ * Prevents repeated browser reloads or preview refreshes from hitting Firestore
+ * when the device already has warm local master & operational data and synced recently.
+ */
+export function shouldSkipBootCloudCheck(input: {
+  hasLocalMasterData: boolean;
+  hasLocalOperationalData: boolean;
+  lastBootCheckAtMs?: number | null;
+  nowMs?: number;
+  cooldownMs?: number;
+}): boolean {
+  const {
+    hasLocalMasterData,
+    hasLocalOperationalData,
+    lastBootCheckAtMs,
+    nowMs = Date.now(),
+    cooldownMs = DEFAULT_BOOT_CHECK_COOLDOWN_MS
+  } = input;
+
+  if (!hasLocalMasterData || !hasLocalOperationalData) return false;
+  if (typeof lastBootCheckAtMs !== 'number' || !Number.isFinite(lastBootCheckAtMs) || lastBootCheckAtMs <= 0) {
+    return false;
+  }
+  return nowMs - lastBootCheckAtMs < cooldownMs;
+}
+
+/**
+ * Per-collection read gate: skips fetching an individual collection whenever
+ * `app_state.collectionVersions[collectionKey]` already matches the locally seen version.
+ * Falls back cleanly to `groupSkip` when per-collection version tracking is unavailable.
+ */
+export function shouldFetchCollectionByVersion(input: {
+  collectionKey: string;
+  forceRead: boolean;
+  groupSkip: boolean;
+  hasLocalData: boolean;
+  remoteCollectionVersions?: Record<string, string> | null;
+  seenCollectionVersions?: Record<string, string> | null;
+  remoteTrackingEnabled?: boolean;
+  hasCompletedInitialGroupSync?: boolean;
+}): boolean {
+  const {
+    collectionKey,
+    forceRead,
+    groupSkip,
+    hasLocalData,
+    remoteCollectionVersions,
+    seenCollectionVersions,
+    remoteTrackingEnabled = false,
+    hasCompletedInitialGroupSync = false
+  } = input;
+
+  if (forceRead) return true;
+  if (groupSkip) return false;
+  if (!hasLocalData) return true;
+
+  const remoteVer = remoteCollectionVersions?.[collectionKey]
+    ? String(remoteCollectionVersions[collectionKey]).trim()
+    : '';
+  const seenVer = seenCollectionVersions?.[collectionKey]
+    ? String(seenCollectionVersions[collectionKey]).trim()
+    : '';
+
+  if (remoteVer) {
+    if (seenVer && seenVer === remoteVer) {
+      return false;
+    }
+    return true;
+  }
+
+  // If per-collection version tracking is active on app_state and at least one sibling collection
+  // is explicitly tracked, skip untouched collections once this client has already synced this group.
+  if (
+    remoteTrackingEnabled &&
+    hasCompletedInitialGroupSync &&
+    remoteCollectionVersions &&
+    Object.keys(remoteCollectionVersions).length > 0
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 

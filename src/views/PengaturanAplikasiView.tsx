@@ -213,17 +213,36 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
   const handleFetchFromFirestore = async () => {
     if (!onApplyRemoteData) return;
     setIsSyncing(true);
-    setSyncProgress('Menarik data & nilai terbaru dari Cloud Firestore...');
-    const res = await fetchFromFirestoreDetailed(true);
+    setSyncProgress('Memeriksa perubahan terbaru dari Cloud Firestore (mode hemat kuota)...');
+    const conn = await testFirestoreConnection(false);
+    const hasLocalMaster =
+      (db?.students?.length || 0) > 0 &&
+      (db?.teachers?.length || 0) > 0 &&
+      (db?.classrooms?.length || 0) > 0 &&
+      (db?.subjects?.length || 0) > 0 &&
+      (db?.users?.length || 0) > 0;
+    const hasLocalOperational =
+      (db?.scores?.length || 0) > 0 ||
+      (db?.formativeAssessments?.length || 0) > 0 ||
+      (db?.summativeAssessments?.length || 0) > 0 ||
+      (db?.dailyAssessments?.length || 0) > 0;
+
+    const res = await fetchFromFirestoreDetailed(false, {
+      appState: conn.appState,
+      hasLocalMasterData: hasLocalMaster,
+      hasLocalOperationalData: hasLocalOperational
+    });
     setIsSyncing(false);
 
-    if (res.status === 'success' && res.data) {
+    if (res.status === 'success' && res.skippedUpToDate) {
+      alert('Data lokal Anda sudah paling mutakhir dengan Cloud Firestore (0 koleksi perlu diunduh ulang).');
+    } else if (res.status === 'success' && res.data) {
       onApplyRemoteData(res.data);
       const scoreCount = res.data.scores?.length ?? 0;
       alert(
         res.fromCache
           ? `Berhasil memulihkan ${scoreCount} catatan nilai dari cache Cloud lokal!`
-          : `Berhasil memperbarui data aplikasi & ${scoreCount} catatan nilai dari Cloud Firestore!`
+          : `Berhasil memperbarui data yang berubah dari Cloud Firestore (${scoreCount} catatan nilai diperbarui)!`
       );
     } else if (res.status === 'empty') {
       alert('Database Cloud Firestore belum memiliki data nilai yang tersimpan.');

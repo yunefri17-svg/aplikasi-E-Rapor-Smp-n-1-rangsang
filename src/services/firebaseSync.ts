@@ -72,6 +72,8 @@ import {
   getMasterSyncDecision,
   getOperationalSyncDecision,
   getOperationalCursorDecision,
+  classifyCollectionSyncGroup,
+  shouldFetchCollectionByVersion,
   PendingSyncDocsMap,
   mergePendingSyncDocs,
   removePendingSyncDocs,
@@ -481,8 +483,46 @@ const OPERATIONAL_SYNCED_AT_KEY = 'erapor_operational_synced_at_ms_v1';
 const OPERATIONAL_VERSION_KEY = 'erapor_operational_version_seen_v1';
 const OPERATIONAL_CURSOR_ISO_KEY = 'erapor_operational_cursor_iso_v1';
 const SCORES_CLEARED_AT_SEEN_KEY = 'erapor_scores_cleared_at_seen_v1';
+const COLLECTION_VERSIONS_SEEN_KEY = 'erapor_collection_versions_seen_v1';
+const BOOT_CHECK_AT_KEY = 'erapor_last_boot_check_ms_v1';
 const PENDING_MASTER_COLLECTIONS_KEY = 'erapor_pending_master_collections_v1';
 const PENDING_SYNC_DOCS_KEY = 'erapor_pending_sync_docs_v1';
+
+function readSeenCollectionVersions(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(COLLECTION_VERSIONS_SEEN_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSeenCollectionVersions(patch: Record<string, string>): void {
+  try {
+    const current = readSeenCollectionVersions();
+    const merged = { ...current, ...patch };
+    localStorage.setItem(COLLECTION_VERSIONS_SEEN_KEY, JSON.stringify(merged));
+  } catch {}
+}
+
+export function getLastBootCheckMs(): number | null {
+  try {
+    const raw = localStorage.getItem(BOOT_CHECK_AT_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function markBootCheckDone(): void {
+  try {
+    localStorage.setItem(BOOT_CHECK_AT_KEY, String(Date.now()));
+  } catch {}
+}
 
 let inMemoryPendingSyncDocs: PendingSyncDocsMap | null = null;
 
@@ -696,32 +736,84 @@ let lastAppStateBumpMs = 0;
 
 export function bumpCloudAppStateMeta(options?: {
   masterUpdated?: boolean;
+  operationalUpdated?: boolean;
   schoolUpdated?: boolean;
+  collections?: string[];
   updatedBy?: string;
 }): void {
+  const rawCollections = Array.isArray(options?.collections)
+    ? options!.collections.map((c) => String(c || '').trim()).filter(Boolean)
+    : [];
+
+  let bumpMaster = Boolean(options?.masterUpdated);
+  let bumpSchool = Boolean(options?.schoolUpdated);
+  let bumpOperational = Boolean(options?.operationalUpdated);
+  const trackedCollections: string[] = [];
+
+  if (rawCollections.length > 0) {
+    rawCollections.forEach((coll) => {
+      const group = classifyCollectionSyncGroup(coll);
+      if (group === 'ignored') return;
+      trackedCollections.push(coll);
+      if (group === 'master') bumpMaster = true;
+      else if (group === 'school') bumpSchool = true;
+      else if (group === 'operational') bumpOperational = true;
+    });
+    // If caller only touched ignored collections (e.g. user_profiles, notifications, audit_logs),
+    // never bump app_state and never invalidate any device cache.
+    if (trackedCollections.length === 0 && !bumpMaster && !bumpSchool && !bumpOperational) {
+      return;
+    }
+  } else if (!bumpMaster && !bumpSchool && !bumpOperational) {
+    // Default legacy call with no options bumps operational only (never master)
+    bumpOperational = true;
+  }
+
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   try {
-    localStorage.setItem(OPERATIONAL_VERSION_KEY, nowIso);
-    localStorage.setItem(OPERATIONAL_SYNCED_AT_KEY, String(nowMs));
-    if (options?.masterUpdated) {
+    if (bumpOperational) {
+      localStorage.setItem(OPERATIONAL_VERSION_KEY, nowIso);
+      localStorage.setItem(OPERATIONAL_SYNCED_AT_KEY, String(nowMs));
+    }
+    if (bumpMaster) {
       localStorage.setItem(MASTER_VERSION_KEY, nowIso);
       localStorage.setItem(MASTER_SYNCED_AT_KEY, String(nowMs));
     }
-    if (options?.masterUpdated || options?.schoolUpdated) {
+    if (bumpSchool) {
       localStorage.setItem(SCHOOL_VERSION_KEY, nowIso);
     }
+    if (trackedCollections.length > 0) {
+      const patch: Record<string, string> = {};
+      trackedCollections.forEach((c) => {
+        patch[c] = nowIso;
+      });
+      writeSeenCollectionVersions(patch);
+    }
   } catch {}
+
   if (isWriteQuotaExhausted) return;
-  const isPriorityBump = Boolean(options?.masterUpdated || options?.schoolUpdated);
+  const isPriorityBump = bumpMaster || bumpSchool;
   if (!isPriorityBump && nowMs - lastAppStateBumpMs < 2500) {
     return;
   }
   lastAppStateBumpMs = nowMs;
+
+  const collectionVersionsPatch: Record<string, string> = {};
+  trackedCollections.forEach((c) => {
+    collectionVersionsPatch[c] = nowIso;
+  });
+
   const payload: Record<string, any> = {
-    lastUpdated: nowIso,
-    ...(options?.masterUpdated ? { masterUpdatedAt: nowIso } : {}),
-    ...(options?.masterUpdated || options?.schoolUpdated ? { schoolUpdatedAt: nowIso } : {}),
+    ...(bumpOperational ? { lastUpdated: nowIso } : {}),
+    ...(bumpMaster ? { masterUpdatedAt: nowIso } : {}),
+    ...(bumpSchool ? { schoolUpdatedAt: nowIso } : {}),
+    ...(trackedCollections.length > 0
+      ? {
+          collectionVersionsTracking: true,
+          collectionVersions: collectionVersionsPatch
+        }
+      : {}),
     ...(options?.updatedBy ? { lastSyncUser: options.updatedBy } : {})
   };
   setDoc(doc(db, 'application_settings', 'app_state'), payload, { merge: true }).catch(() => {});
@@ -1296,6 +1388,7 @@ export async function syncAllToFirestore(
       localStorage.setItem(OPERATIONAL_VERSION_KEY, nowIso);
       localStorage.setItem(OPERATIONAL_SYNCED_AT_KEY, String(Date.now()));
       localStorage.setItem(OPERATIONAL_CURSOR_ISO_KEY, nowIso);
+      markBootCheckDone();
       clearAllPendingSyncQueues();
     } catch {}
     if (Array.isArray(dbData.descriptionBank) && dbData.descriptionBank.length > 0) {
@@ -1999,13 +2092,93 @@ export async function fetchFromFirestoreDetailed(
   });
   const incrementalSinceIso = cursorDecision.useIncrementalFetch ? cursorDecision.sinceIso : undefined;
 
-  if (skipMasterFetch && skipSchoolFetch && skipOperationalFetch) {
+  const remoteCollectionVersions: Record<string, string> | null =
+    options?.appState?.collectionVersions && typeof options.appState.collectionVersions === 'object'
+      ? (options.appState.collectionVersions as Record<string, string>)
+      : null;
+  const remoteTrackingEnabled = Boolean(options?.appState?.collectionVersionsTracking);
+  const seenCollectionVersions = readSeenCollectionVersions();
+  const hasCompletedInitialMasterSync = Boolean(lastMasterSyncedAtMs || seenMasterVersion);
+  const hasCompletedInitialOpSync = Boolean(lastOperationalSyncedAtMs || seenOperationalVersion);
+
+  const shouldSkipMasterCol = (collKey: string) =>
+    !shouldFetchCollectionByVersion({
+      collectionKey: collKey,
+      forceRead,
+      groupSkip: skipMasterFetch,
+      hasLocalData: Boolean(options?.hasLocalMasterData),
+      remoteCollectionVersions,
+      seenCollectionVersions,
+      remoteTrackingEnabled,
+      hasCompletedInitialGroupSync: hasCompletedInitialMasterSync
+    });
+
+  const shouldSkipOpCol = (collKey: string) =>
+    !shouldFetchCollectionByVersion({
+      collectionKey: collKey,
+      forceRead,
+      groupSkip: skipOperationalFetch,
+      hasLocalData: Boolean(options?.hasLocalOperationalData),
+      remoteCollectionVersions,
+      seenCollectionVersions,
+      remoteTrackingEnabled,
+      hasCompletedInitialGroupSync: hasCompletedInitialOpSync
+    });
+
+  const skipColMap = {
+    students: shouldSkipMasterCol('students'),
+    teachers: shouldSkipMasterCol('teachers'),
+    classrooms: shouldSkipMasterCol('classrooms'),
+    subjects: shouldSkipMasterCol('subjects'),
+    extracurriculars: shouldSkipMasterCol('extracurriculars'),
+    curricula: shouldSkipMasterCol('curricula'),
+    users: shouldSkipMasterCol('users'),
+    teaching_assignments: shouldSkipMasterCol('teaching_assignments'),
+    kokurikuler_dimensions: shouldSkipMasterCol('kokurikuler_dimensions'),
+    kokurikuler_themes: shouldSkipMasterCol('kokurikuler_themes'),
+    description_bank: shouldSkipMasterCol('description_bank'),
+    graduation_snapshots: shouldSkipMasterCol('graduation_snapshots'),
+    academic_years: shouldSkipMasterCol('academic_years'),
+    student_mutations: shouldSkipMasterCol('student_mutations'),
+    student_achievements: shouldSkipMasterCol('student_achievements'),
+    kokurikuler_projects: shouldSkipMasterCol('kokurikuler_projects'),
+    tombstones: shouldSkipOpCol('tombstones'),
+    assessment_scores: shouldSkipOpCol('assessment_scores'),
+    attendance: shouldSkipOpCol('attendance'),
+    homeroom_notes: shouldSkipOpCol('homeroom_notes'),
+    student_extracurriculars: shouldSkipOpCol('student_extracurriculars'),
+    assessments: shouldSkipOpCol('assessments'),
+    formative_assessments: shouldSkipOpCol('formative_assessments'),
+    summative_assessments: shouldSkipOpCol('summative_assessments'),
+    kktp_configs: shouldSkipOpCol('kktp_configs'),
+    final_score_configs: shouldSkipOpCol('final_score_configs'),
+    kokurikuler_groups: shouldSkipOpCol('kokurikuler_groups'),
+    kokurikuler_activities: shouldSkipOpCol('kokurikuler_activities'),
+    kokurikuler_scores: shouldSkipOpCol('kokurikuler_scores'),
+    kokurikuler_descriptions: shouldSkipOpCol('kokurikuler_descriptions'),
+    assessment_policy: shouldSkipOpCol('assessment_policy'),
+    summative_chapters: shouldSkipOpCol('summative_chapters'),
+    summative_plans: shouldSkipOpCol('summative_plans'),
+    daily_assessments: shouldSkipOpCol('daily_assessments')
+  };
+
+  const allCollectionsSkipped =
+    skipSchoolFetch && Object.values(skipColMap).every(Boolean);
+
+  if (allCollectionsSkipped) {
     try {
+      markBootCheckDone();
       const remoteOpVer = options?.appState?.lastUpdated
         ? String(options.appState.lastUpdated).trim()
         : '';
       if (!operationalCursorIso && remoteOpVer && seenOperationalVersion === remoteOpVer) {
         localStorage.setItem(OPERATIONAL_CURSOR_ISO_KEY, remoteOpVer);
+      }
+      if (options?.appState?.masterUpdatedAt) {
+        localStorage.setItem(MASTER_VERSION_KEY, String(options.appState.masterUpdatedAt));
+      }
+      if (options?.appState?.lastUpdated) {
+        localStorage.setItem(OPERATIONAL_VERSION_KEY, String(options.appState.lastUpdated));
       }
     } catch {}
     const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
@@ -2076,44 +2249,44 @@ export async function fetchFromFirestoreDetailed(
     ] = await withTimeout(
       Promise.all([
         skipSchoolFetch ? skippedRes() : safeQuery(getDoc(doc(db, 'schools', 'smpn1rangsang'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDoc(doc(db, 'application_settings', 'tombstones'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'students'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'teachers'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'classrooms'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'subjects'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('assessment_scores'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('attendance'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('homeroom_notes'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'extracurriculars'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('student_extracurriculars'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'curricula'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('assessments'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'users'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'teaching_assignments'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('formative_assessments'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('summative_assessments'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('kktp_configs'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('final_score_configs'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_dimensions'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_themes'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_groups'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_activities'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_scores'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_descriptions'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDoc(doc(db, 'application_settings', 'description_bank'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDoc(doc(db, 'application_settings', 'assessment_policy'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('summative_chapters'))),
-        skipOperationalFetch ? skippedRes() : safeQuery(getDocs(opColQuery('summative_plans'))),
-        skipOperationalFetch
+        skipColMap.tombstones ? skippedRes() : safeQuery(getDoc(doc(db, 'application_settings', 'tombstones'))),
+        skipColMap.students ? skippedRes() : safeQuery(getDocs(collection(db, 'students'))),
+        skipColMap.teachers ? skippedRes() : safeQuery(getDocs(collection(db, 'teachers'))),
+        skipColMap.classrooms ? skippedRes() : safeQuery(getDocs(collection(db, 'classrooms'))),
+        skipColMap.subjects ? skippedRes() : safeQuery(getDocs(collection(db, 'subjects'))),
+        skipColMap.assessment_scores ? skippedRes() : safeQuery(getDocs(opColQuery('assessment_scores'))),
+        skipColMap.attendance ? skippedRes() : safeQuery(getDocs(opColQuery('attendance'))),
+        skipColMap.homeroom_notes ? skippedRes() : safeQuery(getDocs(opColQuery('homeroom_notes'))),
+        skipColMap.extracurriculars ? skippedRes() : safeQuery(getDocs(collection(db, 'extracurriculars'))),
+        skipColMap.student_extracurriculars ? skippedRes() : safeQuery(getDocs(opColQuery('student_extracurriculars'))),
+        skipColMap.curricula ? skippedRes() : safeQuery(getDocs(collection(db, 'curricula'))),
+        skipColMap.assessments ? skippedRes() : safeQuery(getDocs(opColQuery('assessments'))),
+        skipColMap.users ? skippedRes() : safeQuery(getDocs(collection(db, 'users'))),
+        skipColMap.teaching_assignments ? skippedRes() : safeQuery(getDocs(collection(db, 'teaching_assignments'))),
+        skipColMap.formative_assessments ? skippedRes() : safeQuery(getDocs(opColQuery('formative_assessments'))),
+        skipColMap.summative_assessments ? skippedRes() : safeQuery(getDocs(opColQuery('summative_assessments'))),
+        skipColMap.kktp_configs ? skippedRes() : safeQuery(getDocs(opColQuery('kktp_configs'))),
+        skipColMap.final_score_configs ? skippedRes() : safeQuery(getDocs(opColQuery('final_score_configs'))),
+        skipColMap.kokurikuler_dimensions ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_dimensions'))),
+        skipColMap.kokurikuler_themes ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_themes'))),
+        skipColMap.kokurikuler_groups ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_groups'))),
+        skipColMap.kokurikuler_activities ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_activities'))),
+        skipColMap.kokurikuler_scores ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_scores'))),
+        skipColMap.kokurikuler_descriptions ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_descriptions'))),
+        skipColMap.description_bank ? skippedRes() : safeQuery(getDoc(doc(db, 'application_settings', 'description_bank'))),
+        skipColMap.assessment_policy ? skippedRes() : safeQuery(getDoc(doc(db, 'application_settings', 'assessment_policy'))),
+        skipColMap.summative_chapters ? skippedRes() : safeQuery(getDocs(opColQuery('summative_chapters'))),
+        skipColMap.summative_plans ? skippedRes() : safeQuery(getDocs(opColQuery('summative_plans'))),
+        skipColMap.daily_assessments
           ? skippedRes()
           : safeQuery(getDocs(query(collection(db, 'application_settings'), where('docType', '==', 'penilaian_harian')))),
-        skipMasterFetch
+        skipColMap.graduation_snapshots
           ? skippedRes()
           : safeQuery(getDocs(query(collection(db, 'application_settings'), where('docType', '==', 'graduation_snapshot')))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'academic_years'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'student_mutations'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'student_achievements'))),
-        skipMasterFetch ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_projects')))
+        skipColMap.academic_years ? skippedRes() : safeQuery(getDocs(collection(db, 'academic_years'))),
+        skipColMap.student_mutations ? skippedRes() : safeQuery(getDocs(collection(db, 'student_mutations'))),
+        skipColMap.student_achievements ? skippedRes() : safeQuery(getDocs(collection(db, 'student_achievements'))),
+        skipColMap.kokurikuler_projects ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_projects')))
       ]),
       25000
     );
@@ -2286,12 +2459,16 @@ export async function fetchFromFirestoreDetailed(
     } else {
       try {
         const nowMsStr = String(Date.now());
+        markBootCheckDone();
         if (!skipMasterFetch) {
           localStorage.setItem(MASTER_SYNCED_AT_KEY, nowMsStr);
         }
         if (!skipOperationalFetch) {
           localStorage.setItem(OPERATIONAL_SYNCED_AT_KEY, nowMsStr);
           localStorage.setItem(OPERATIONAL_CURSOR_ISO_KEY, fetchStartIso);
+        }
+        if (remoteCollectionVersions) {
+          writeSeenCollectionVersions(remoteCollectionVersions);
         }
         const effectiveClearedVersion =
           assessmentPolicyData?.scoresClearedAt || options?.appState?.scoresClearedAt;
@@ -3048,7 +3225,7 @@ export async function saveScoresToFirestoreDirect(
     if (notification?.id) {
       clearPendingSyncDocs('notifications', [notification.id]);
     }
-    bumpCloudAppStateMeta();
+    bumpCloudAppStateMeta({ operationalUpdated: true, collections: ['assessment_scores'] });
 
     const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
@@ -3157,7 +3334,11 @@ export async function surgicalSync(
     clearPendingSyncDocs(collectionName, [docId]);
     
     if (collectionName !== 'application_settings' || docId !== 'app_state') {
-      bumpCloudAppStateMeta();
+      const targetKey =
+        collectionName === 'application_settings' && (docId === 'description_bank' || docId === 'assessment_policy' || docId === 'tombstones')
+          ? docId
+          : collectionName;
+      bumpCloudAppStateMeta({ collections: [targetKey] });
     }
 
     updateSyncState({
@@ -3243,7 +3424,7 @@ export async function saveBatchToFirestoreDirect<T extends { id: string }>(
         items.map((i) => i.id)
       );
     }
-    bumpCloudAppStateMeta();
+    bumpCloudAppStateMeta({ collections: [collectionName] });
 
     const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
@@ -3306,7 +3487,7 @@ export async function deleteDocFromFirestore(collectionName: string, docId: stri
     await withTimeout(ensureFirebaseAuth(), 8000).catch(() => {});
     await withTimeout(deleteDoc(doc(db, collectionName, sanitizeDocId(docId))), 10000);
     clearPendingDocDeletes(collectionName, [docId]);
-    bumpCloudAppStateMeta();
+    bumpCloudAppStateMeta({ collections: [collectionName] });
     return true;
   } catch (err: any) {
     if (isQuotaExceededError(err)) {
@@ -3341,7 +3522,7 @@ export async function deleteBatchFromFirestoreDirect(
       await withTimeout(batch.commit(), 20000);
     }
     clearPendingDocDeletes(collectionName, uniqueIds);
-    bumpCloudAppStateMeta();
+    bumpCloudAppStateMeta({ collections: [collectionName] });
     return true;
   } catch (err: any) {
     if (isQuotaExceededError(err)) {
@@ -3399,7 +3580,7 @@ export async function saveKokurikulerScoresDirect(
       'kokurikuler_scores',
       scores.map((s) => s.id)
     );
-    bumpCloudAppStateMeta();
+    bumpCloudAppStateMeta({ operationalUpdated: true, collections: ['kokurikuler_scores'] });
     const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
       status: 'synced',
@@ -3476,7 +3657,7 @@ export async function saveKokurikulerDescriptionsDirect(
       'kokurikuler_descriptions',
       descriptions.map((d) => d.id)
     );
-    bumpCloudAppStateMeta();
+    bumpCloudAppStateMeta({ operationalUpdated: true, collections: ['kokurikuler_descriptions'] });
     const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
       status: 'synced',
@@ -3555,7 +3736,7 @@ export async function saveDailyAssessmentRecordDirect(
     };
     await withTimeout(setDoc(doc(db, 'application_settings', docId), cleanForFirestore(payload)), 15000);
     clearPendingSyncDocs('daily_assessments', [record.id]);
-    bumpCloudAppStateMeta();
+    bumpCloudAppStateMeta({ operationalUpdated: true, collections: ['daily_assessments'] });
     const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
       status: 'synced',
@@ -3627,7 +3808,7 @@ export async function saveGraduationSnapshotDirect(
       15000
     );
     clearPendingSyncDocs('application_settings', [snapshot.id]);
-    bumpCloudAppStateMeta({ masterUpdated: true });
+    bumpCloudAppStateMeta({ masterUpdated: true, collections: ['graduation_snapshots'] });
     const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     updateSyncState({
       status: 'synced',

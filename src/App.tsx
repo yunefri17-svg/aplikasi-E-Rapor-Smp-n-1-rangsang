@@ -143,6 +143,7 @@ import {
   hasPendingLocalSyncChanges,
   resetTombstonesForJsonRestore,
   getJsonRestoredAtMs,
+  getLastBootCheckMs,
   markRestoredMasterCollectionsPending,
   markNotificationsReadInFirestore
 } from './services/firebaseSync';
@@ -1145,24 +1146,6 @@ export default function App() {
           }
         }
 
-        // Check Cloud connectivity cleanly via a single app_state read without resetting daily quota flags
-        const conn = await testFirestoreConnection(false);
-        if (!isMounted) return;
-
-        // If network/read-quota prevents server reads, still attempt Firestore IndexedDB cache recovery
-        if (!conn.success && !conn.readAvailable) {
-          const cached = await fetchFromFirestoreCacheOnly();
-          if (isMounted && cached) {
-            setDb((prev) => {
-              const recovered = mergeRemoteDatabaseSafely(prev, cached);
-              dbRef.current = recovered;
-              saveDatabase(recovered);
-              return recovered;
-            });
-          }
-          return;
-        }
-
         const localBeforeBoot = dbRef.current;
         let hasSeenMasterSync = false;
         let hasSeenOperationalSync = false;
@@ -1191,6 +1174,42 @@ export default function App() {
           localBeforeBoot.summativeAssessments.length > 0 ||
           (localBeforeBoot.dailyAssessments?.length || 0) > 0 ||
           localBeforeBoot.learningObjectives.length > 0;
+
+        // Quota shield: on rapid reloads/refreshes with warm local data, skip hitting Cloud Firestore
+        // for 15 minutes (manual sync button always bypasses this cooldown).
+        const lastBootCheckMs = getLastBootCheckMs();
+        if (
+          hasLocalMasterData &&
+          hasLocalOperationalData &&
+          lastBootCheckMs &&
+          Date.now() - lastBootCheckMs < 15 * 60 * 1000
+        ) {
+          if (hasPendingLocalSyncChanges()) {
+            flushPendingLocalChangesDirect(dbRef.current, currentUser || undefined).catch(() => {});
+          }
+          if (!isReadQuotaExhaustedNow()) {
+            startRealtimeSync();
+          }
+          return;
+        }
+
+        // Check Cloud connectivity cleanly via a single app_state read without resetting daily quota flags
+        const conn = await testFirestoreConnection(false);
+        if (!isMounted) return;
+
+        // If network/read-quota prevents server reads, still attempt Firestore IndexedDB cache recovery
+        if (!conn.success && !conn.readAvailable) {
+          const cached = await fetchFromFirestoreCacheOnly();
+          if (isMounted && cached) {
+            setDb((prev) => {
+              const recovered = mergeRemoteDatabaseSafely(prev, cached);
+              dbRef.current = recovered;
+              saveDatabase(recovered);
+              return recovered;
+            });
+          }
+          return;
+        }
 
         const fetchRes = await fetchFromFirestoreDetailed(false, {
           appState: conn.appState,
@@ -2350,7 +2369,6 @@ export default function App() {
         .then((res) => {
           if (res.success) {
             clearPendingMasterCollection('students');
-            bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
           }
         })
         .catch(() => {});
