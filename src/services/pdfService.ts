@@ -35,6 +35,10 @@ import {
   resolveStudentExitDate,
   resolveStudentGraduationDate
 } from '../utils/studentAdmissionHelper';
+import {
+  isStudentUnplotted,
+  UNPLOTTED_CLASS_LABEL
+} from '../utils/studentPlacementHelper';
 import { getSubdimensionMap } from '../utils/kokurikulerHelper';
 import {
   buildPdfExtracurricularTableBody,
@@ -3497,8 +3501,10 @@ const renderBukuIndukStudentPages = (
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
+  const classDisplayLabel =
+    studentClass?.name || (isStudentUnplotted(student) ? UNPLOTTED_CLASS_LABEL : '-');
   doc.text(
-    `NIS: ${safeVal(student.nis)}  ·  NISN: ${safeVal(student.nisn)}  ·  Kelas: ${safeVal(studentClass?.name)}  ·  Angkatan: ${entryYear}`,
+    `NIS: ${safeVal(student.nis)}  ·  NISN: ${safeVal(student.nisn)}  ·  Kelas: ${classDisplayLabel}  ·  Angkatan: ${entryYear}`,
     centerX,
     41.8,
     { align: 'center' }
@@ -3799,7 +3805,7 @@ const renderBukuIndukStudentPages = (
   autoTable(doc, {
     startY: 24,
     body: [
-      ['Nama Lengkap', ':', (student.name || '-').toUpperCase(), 'Kelas', ':', safeVal(studentClass?.name)],
+      ['Nama Lengkap', ':', (student.name || '-').toUpperCase(), 'Kelas', ':', classDisplayLabel],
       ['NIS / NISN', ':', `${safeVal(student.nis)} / ${safeVal(student.nisn)}`, 'Angkatan', ':', entryYear]
     ],
     theme: 'plain',

@@ -26,6 +26,10 @@ import {
   resolveStudentEntryYear
 } from '../utils/studentAdmissionHelper';
 import {
+  isStudentUnplotted,
+  UNPLOTTED_CLASS_LABEL
+} from '../utils/studentPlacementHelper';
+import {
   hasEnteredNumericScore,
   normalizeAcademicYearValue,
   normalizeSemesterValue
@@ -83,7 +87,9 @@ export const exportStudentsToExcel = (
       NOMOR_IJAZAH: s.diplomaNumber || DEFAULT_DIPLOMA_NUMBER,
       TANGGAL_KELULUSAN: s.graduationDate || '',
       KETERANGAN: s.notes || '',
-      ROMBEL: classMap.get(s.classId) || s.classId,
+      TINGKAT: s.gradeLevel || cls?.gradeLevel || '',
+      NILAI_MASUK: typeof s.admissionScore === 'number' && Number.isFinite(s.admissionScore) ? s.admissionScore : '',
+      ROMBEL: isStudentUnplotted(s) ? UNPLOTTED_CLASS_LABEL : classMap.get(s.classId) || s.classId,
       STATUS: s.status
     };
   });
@@ -240,18 +246,19 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
             return;
           }
 
-          // Robust matching: check exact, then without "kelas", then defaults
-          let matchedClassId = classNameToIdMap.get(rawClassInput);
-          
-          if (!matchedClassId) {
-            // Try cleaning common prefixes
-            const cleanRaw = rawClassInput.replace('kelas', '').trim();
-            matchedClassId = classNameToIdMap.get(cleanRaw);
-          }
-
-          if (!matchedClassId) {
-            // Fallback to classrooms[0]
-            matchedClassId = classrooms[0]?.id || 'cls-vii-1';
+          // Robust matching: support explicit "Belum Diplot", exact name, without "kelas", then fallback
+          let matchedClassId: string | undefined;
+          if (rawClassInput === 'belum diplot' || rawClassInput === 'belum-diplot' || rawClassInput === 'unassigned') {
+            matchedClassId = '';
+          } else {
+            matchedClassId = classNameToIdMap.get(rawClassInput);
+            if (!matchedClassId) {
+              const cleanRaw = rawClassInput.replace('kelas', '').trim();
+              matchedClassId = classNameToIdMap.get(cleanRaw);
+            }
+            if (!matchedClassId) {
+              matchedClassId = classrooms[0]?.id || 'cls-vii-1';
+            }
           }
 
           const rawStatus = pickRowText(row, ['STATUS', 'status']);
@@ -303,6 +310,19 @@ export const parseStudentExcelFile = async (file: File, classrooms: Classroom[])
             acceptedClass: pickRowText(row, ['KELAS_AWAL', 'DITERIMA_DI_KELAS', 'kelas_awal']),
             acceptedDate: rawAcceptedDate,
             entryYear: pickRowText(row, ['ANGKATAN', 'TAHUN_MASUK', 'angkatan']),
+            gradeLevel: (() => {
+              const rawG = pickRowText(row, ['TINGKAT', 'tingkat', 'JENJANG']).toUpperCase();
+              if (rawG === 'VII' || rawG === '7') return 'VII';
+              if (rawG === 'VIII' || rawG === '8') return 'VIII';
+              if (rawG === 'IX' || rawG === '9') return 'IX';
+              return undefined;
+            })(),
+            admissionScore: (() => {
+              const rawSc = pickRowText(row, ['NILAI_MASUK', 'nilai_masuk', 'NILAI_SELEKSI', 'SKOR_SPMB']);
+              if (!rawSc) return undefined;
+              const num = parseFloat(rawSc.replace(',', '.'));
+              return Number.isFinite(num) ? num : undefined;
+            })(),
             exitDate: rawExitDate,
             diplomaNumber: pickRowText(row, ['NOMOR_IJAZAH', 'NO_IJAZAH', 'nomor_ijazah']) || DEFAULT_DIPLOMA_NUMBER,
             graduationDate: rawGradDate,

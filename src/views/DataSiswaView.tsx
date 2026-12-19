@@ -27,6 +27,11 @@ import {
   resolveStudentAcceptedClass,
   resolveStudentEntryYear
 } from '../utils/studentAdmissionHelper';
+import {
+  formatClassLabelOrUnplotted,
+  isStudentUnplotted,
+  UNPLOTTED_CLASS_LABEL
+} from '../utils/studentPlacementHelper';
 
 interface DataSiswaViewProps {
   students: Student[];
@@ -149,12 +154,20 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
         s.nisn.includes(search) ||
         s.nis.includes(search) ||
         (s.nik || '').includes(search);
-      const matchesClass = filterClass === 'all' || s.classId === filterClass;
+      const matchesClass =
+        filterClass === 'all'
+          ? true
+          : filterClass === '__unplotted__'
+          ? isStudentUnplotted(s)
+          : s.classId === filterClass;
       const matchesGender = filterGender === 'all' || s.gender === filterGender;
       return matchesSearch && matchesClass && matchesGender;
     });
 
     return [...raw].sort((a, b) => {
+      const aUnp = isStudentUnplotted(a);
+      const bUnp = isStudentUnplotted(b);
+      if (aUnp !== bUnp) return aUnp ? 1 : -1;
       const clsA = classrooms.find((c) => c.id === a.classId);
       const clsB = classrooms.find((c) => c.id === b.classId);
       const rankA = parseClassroomRank(clsA);
@@ -371,6 +384,7 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
             className="px-3 py-2 text-xs rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 bg-white font-medium text-slate-800"
           >
             {!isWaliKelas && <option value="all">Semua Rombel</option>}
+            {!isWaliKelas && <option value="__unplotted__">{UNPLOTTED_CLASS_LABEL}</option>}
             {visibleClassrooms.map((c) => (
               <option key={c.id} value={c.id}>{c.name}</option>
             ))}
@@ -454,8 +468,12 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
                         </div>
                       </td>
                       <td className="px-3.5 py-3">
-                        <div className="font-bold text-slate-800">{classMap.get(std.classId) || std.classId}</div>
-                        <div className="text-[11px] text-slate-500 tabular-nums">Angkatan {entryYear}</div>
+                        <div className={`font-bold ${isStudentUnplotted(std) ? 'text-amber-700' : 'text-slate-800'}`}>
+                          {formatClassLabelOrUnplotted(std.classId, classMap)}
+                        </div>
+                        <div className="text-[11px] text-slate-500 tabular-nums">
+                          {std.gradeLevel ? `Tingkat ${std.gradeLevel} · ` : ''}Angkatan {entryYear}
+                        </div>
                       </td>
                       <td className="px-3.5 py-3 text-slate-700">
                         <div>Ayah: {std.fatherName || '-'}</div>
@@ -717,6 +735,7 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
                               isWaliKelas ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white'
                             }`}
                           >
+                            {!isWaliKelas && <option value="">{UNPLOTTED_CLASS_LABEL}</option>}
                             {sortedAllClassrooms.map((c) => (
                               <option key={c.id} value={c.id}>{c.name}</option>
                             ))}
@@ -1052,6 +1071,28 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
                       <p className="mt-1 text-[11px] text-slate-500">
                         Kelas IX otomatis menggunakan angkatan 2023 bila dikosongkan.
                       </p>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Nilai Masuk SPMB <span className="font-normal text-slate-400">(Opsional)</span>
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="100"
+                        value={editingStudent.admissionScore ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setEditingStudent({
+                            ...editingStudent,
+                            admissionScore: raw === '' ? undefined : parseFloat(raw)
+                          });
+                        }}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono tabular-nums"
+                        placeholder="Untuk pembagian lokal otomatis"
+                      />
                     </div>
 
                     <div>

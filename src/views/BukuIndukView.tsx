@@ -38,6 +38,10 @@ import {
   resolveStudentExitDate,
   resolveStudentGraduationDate
 } from '../utils/studentAdmissionHelper';
+import {
+  isStudentUnplotted,
+  UNPLOTTED_CLASS_LABEL
+} from '../utils/studentPlacementHelper';
 import { getElectiveHistoryRows } from '../utils/electiveSubjectHelper';
 import {
   computeStudentTranscript,
@@ -207,7 +211,12 @@ const BukuIndukSheetPair: React.FC<BukuIndukSheetPairProps> = ({
               <span aria-hidden="true">·</span>
               <span>NISN: <strong className="text-black font-mono">{safeVal(student.nisn)}</strong></span>
               <span aria-hidden="true">·</span>
-              <span>Kelas: <strong className="text-black">{safeVal(studentClass?.name)}</strong></span>
+              <span>
+                Kelas:{' '}
+                <strong className="text-black">
+                  {studentClass?.name || (isStudentUnplotted(student) ? `${UNPLOTTED_CLASS_LABEL}${student.gradeLevel ? ` (${student.gradeLevel})` : ''}` : '-')}
+                </strong>
+              </span>
               <span aria-hidden="true">·</span>
               <span>Angkatan: <strong className="text-black">{entryYear}</strong></span>
             </div>
@@ -465,7 +474,9 @@ const BukuIndukSheetPair: React.FC<BukuIndukSheetPairProps> = ({
             <div className="flex gap-1.5">
               <span className="text-slate-600 w-24 shrink-0">Kelas</span>
               <span className="text-slate-500">:</span>
-              <span className="font-bold text-black">{safeVal(studentClass?.name)}</span>
+              <span className="font-bold text-black">
+                {studentClass?.name || (isStudentUnplotted(student) ? UNPLOTTED_CLASS_LABEL : '-')}
+              </span>
             </div>
             <div className="flex gap-1.5">
               <span className="text-slate-600 w-28 shrink-0">NIS / NISN</span>
@@ -711,7 +722,12 @@ export const BukuIndukView: React.FC<BukuIndukViewProps> = ({
           std.nisn.includes(search) ||
           std.nis.includes(search);
 
-        const matchesClass = selectedClass === 'all' || std.classId === selectedClass;
+        const matchesClass =
+          selectedClass === 'all'
+            ? true
+            : selectedClass === '__unplotted__'
+            ? isStudentUnplotted(std)
+            : std.classId === selectedClass;
         const matchesStatus = selectedStatus === 'all' || std.status === selectedStatus;
         const joinYear = resolveStudentEntryYear(std, classroomMap.get(std.classId), school);
         const matchesYear = selectedYearJoined === 'all' || joinYear === selectedYearJoined;
@@ -891,6 +907,7 @@ export const BukuIndukView: React.FC<BukuIndukViewProps> = ({
               className="px-2.5 py-1.5 rounded-lg border border-slate-300 font-medium bg-white text-slate-800"
             >
               <option value="all">Semua ({students.length})</option>
+              <option value="__unplotted__">{UNPLOTTED_CLASS_LABEL}</option>
               {sortedClassrooms.map((c) => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
@@ -972,7 +989,7 @@ export const BukuIndukView: React.FC<BukuIndukViewProps> = ({
                       <div className="min-w-0">
                         <div className="text-xs font-bold truncate">{std.name}</div>
                         <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums truncate">
-                          {cls?.name || '-'} · {std.nisn} · Angk. {entryYear} · {std.status}
+                          {cls?.name || (isStudentUnplotted(std) ? UNPLOTTED_CLASS_LABEL : '-')} · {std.nisn} · Angk. {entryYear} · {std.status}
                         </div>
                       </div>
                     </div>

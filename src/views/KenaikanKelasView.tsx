@@ -29,6 +29,7 @@ import {
 import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
 import { sortClassrooms } from '../utils/classroomSort';
 import { formatDisplayDate } from '../utils/dateFormat';
+import { SpmbRegistrationAndPlacementTab } from '../components/students/SpmbRegistrationAndPlacementTab';
 
 interface KenaikanKelasViewProps {
   classrooms: Classroom[];
@@ -40,6 +41,7 @@ interface KenaikanKelasViewProps {
   mutations?: StudentMutation[];
   onSaveDecisions: (notes: HomeroomNote[]) => void;
   onPromoteStudents: (studentIds: string[], targetClassId: string) => void;
+  onBatchAssignClassrooms?: (assignments: { studentId: string; classId: string }[]) => void;
   onSaveMutations?: (mutations: StudentMutation[]) => void;
   onAddStudent?: (student: Student) => void;
   onUpdateStudent?: (student: Student) => void;
@@ -61,6 +63,7 @@ export const KenaikanKelasView: React.FC<KenaikanKelasViewProps> = ({
   mutations = [],
   onSaveDecisions,
   onPromoteStudents,
+  onBatchAssignClassrooms,
   onSaveMutations,
   onAddStudent,
   onUpdateStudent,
@@ -138,22 +141,6 @@ export const KenaikanKelasView: React.FC<KenaikanKelasViewProps> = ({
   // State for Graduation inputs (Grade 9)
   const [diplomaNumbers, setDiplomaNumbers] = useState<Record<string, string>>({});
   const [graduationDate, setGraduationDate] = useState('2027-06-19');
-
-  // State for New Student Registration
-  const [newStudent, setNewStudent] = useState({
-    nisn: '',
-    nis: '',
-    name: '',
-    gender: 'L' as 'L' | 'P',
-    birthPlace: 'Rangsang',
-    birthDate: '2014-07-15',
-    religion: 'Islam',
-    classId: visibleClassrooms[0]?.id || 'cls-vii-1',
-    parentName: '',
-    parentPhone: '',
-    address: 'Kec. Rangsang, Kab. Kepulauan Meranti'
-  });
-  const [studentSavedNotice, setStudentSavedNotice] = useState(false);
 
   // State for Mutation Registration
   const [mutationForm, setMutationForm] = useState({
@@ -268,54 +255,6 @@ export const KenaikanKelasView: React.FC<KenaikanKelasViewProps> = ({
     }
 
     setTimeout(() => setPromoteSuccessMessage(null), 5000);
-  };
-
-  // Submit New Student Form
-  const handleRegisterNewStudent = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newStudent.name || !newStudent.nisn) {
-      alert('Nama dan NISN siswa wajib diisi.');
-      return;
-    }
-
-    const newStd: Student = {
-      id: `std-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      nisn: newStudent.nisn.trim(),
-      nis: newStudent.nis.trim() || newStudent.nisn.trim().slice(-5),
-      name: newStudent.name.trim().toUpperCase(),
-      gender: newStudent.gender,
-      pob: newStudent.birthPlace.trim(),
-      dob: newStudent.birthDate,
-      religion: newStudent.religion as 'Islam' | 'Kristen' | 'Katolik' | 'Hindu' | 'Buddha' | 'Konghucu',
-      classId: newStudent.classId,
-      fatherName: newStudent.parentName.trim() || 'Orang Tua / Wali',
-      motherName: '-',
-      fatherJob: 'Wiraswasta',
-      motherJob: 'Ibu Rumah Tangga',
-      parentPhone: newStudent.parentPhone.trim() || '-',
-      address: newStudent.address.trim(),
-      status: 'Aktif'
-    };
-
-    if (onAddStudent) {
-      onAddStudent(newStd);
-    }
-
-    setStudentSavedNotice(true);
-    setNewStudent({
-      nisn: '',
-      nis: '',
-      name: '',
-      gender: 'L',
-      birthPlace: 'Rangsang',
-      birthDate: '2014-07-15',
-      religion: 'Islam',
-      classId: visibleClassrooms[0]?.id || 'cls-vii-1',
-      parentName: '',
-      parentPhone: '',
-      address: 'Kec. Rangsang, Kab. Kepulauan Meranti'
-    });
-    setTimeout(() => setStudentSavedNotice(false), 4000);
   };
 
   // Submit Mutation Form
@@ -745,167 +684,15 @@ export const KenaikanKelasView: React.FC<KenaikanKelasViewProps> = ({
         </div>
       )}
 
-      {/* TAB 3: PENDAFTARAN SISWA BARU */}
+      {/* TAB 3: PENDAFTARAN SISWA BARU (SPMB 2027) & PEMBAGIAN LOKAL VII-1 s.d. VII-3 */}
       {activeTab === 'siswa-baru' && (
-        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-xs max-w-4xl space-y-5">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <div>
-              <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
-                <UserPlus className="w-5 h-5 text-emerald-600" />
-                Formulir Pendaftaran Siswa Baru (Kelas VII)
-              </h2>
-              <p className="text-xs text-slate-500">
-                Pencatatan data induk siswa baru tingkat VII untuk tahun ajaran aktif secara terpusat.
-              </p>
-            </div>
-            {studentSavedNotice && (
-              <div className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold animate-in fade-in flex items-center gap-1.5">
-                <Check className="w-4 h-4" />
-                Siswa Berhasil Ditambahkan ke Database!
-              </div>
-            )}
-          </div>
-
-          <form onSubmit={handleRegisterNewStudent} className="space-y-4 text-xs">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  NISN (10 Digit) <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={10}
-                  value={newStudent.nisn}
-                  onChange={(e) => setNewStudent({ ...newStudent, nisn: e.target.value })}
-                  placeholder="Contoh: 0134567890"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">NIS Lokal Sekolah</label>
-                <input
-                  type="text"
-                  value={newStudent.nis}
-                  onChange={(e) => setNewStudent({ ...newStudent, nis: e.target.value })}
-                  placeholder="Contoh: 2601"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
-                />
-              </div>
-
-              <div className="md:col-span-2">
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Nama Lengkap Siswa <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newStudent.name}
-                  onChange={(e) => setNewStudent({ ...newStudent, name: e.target.value })}
-                  placeholder="Nama lengkap sesuai akta kelahiran..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold uppercase"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Jenis Kelamin</label>
-                <select
-                  value={newStudent.gender}
-                  onChange={(e) => setNewStudent({ ...newStudent, gender: e.target.value as 'L' | 'P' })}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
-                >
-                  <option value="L">Laki-laki (L)</option>
-                  <option value="P">Perempuan (P)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Agama</label>
-                <select
-                  value={newStudent.religion}
-                  onChange={(e) => setNewStudent({ ...newStudent, religion: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
-                >
-                  <option value="Islam">Islam</option>
-                  <option value="Kristen Protestan">Kristen Protestan</option>
-                  <option value="Katolik">Katolik</option>
-                  <option value="Hindu">Hindu</option>
-                  <option value="Buddha">Buddha</option>
-                  <option value="Konghucu">Konghucu</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Tempat Lahir</label>
-                <input
-                  type="text"
-                  value={newStudent.birthPlace}
-                  onChange={(e) => setNewStudent({ ...newStudent, birthPlace: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Tanggal Lahir</label>
-                <input
-                  type="date"
-                  value={newStudent.birthDate}
-                  onChange={(e) => setNewStudent({ ...newStudent, birthDate: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Rombel Penempatan</label>
-                <select
-                  value={newStudent.classId}
-                  onChange={(e) => setNewStudent({ ...newStudent, classId: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold bg-white"
-                >
-                  {sortedAllClassrooms
-                    .filter((c) => c.gradeLevel === '7')
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Nama Orang Tua / Wali</label>
-                <input
-                  type="text"
-                  value={newStudent.parentName}
-                  onChange={(e) => setNewStudent({ ...newStudent, parentName: e.target.value })}
-                  placeholder="Nama ayah / ibu..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                />
-              </div>
-
-              <div className="md:col-span-2">
-                <label className="block font-semibold text-slate-700 mb-1">Alamat Tinggal Siswa</label>
-                <textarea
-                  rows={2}
-                  value={newStudent.address}
-                  onChange={(e) => setNewStudent({ ...newStudent, address: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                />
-              </div>
-            </div>
-
-            <div className="pt-3 border-t border-slate-100 flex justify-end">
-              <button
-                type="submit"
-                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-2 shadow-xs transition"
-              >
-                <Plus className="w-4 h-4" />
-                Daftarkan Siswa Baru
-              </button>
-            </div>
-          </form>
-        </div>
+        <SpmbRegistrationAndPlacementTab
+          classrooms={classrooms}
+          students={students}
+          currentUser={currentUser}
+          onAddStudent={onAddStudent}
+          onBatchAssignClassrooms={onBatchAssignClassrooms}
+        />
       )}
 
       {/* TAB 4: MUTASI MASUK & KELUAR */}

@@ -188,7 +188,9 @@ export interface Student {
   // Fisik & Angkatan
   bodyWeight?: number | string; // Berat Badan / BB (kg)
   bodyHeight?: number | string; // Tinggi Badan / TB (cm)
-  entryYear?: string; // Angkatan / Tahun Masuk (default kelas IX = 2023)
+  entryYear?: string; // Angkatan / Tahun Masuk (default kelas IX = 2023, SPMB 2027 = 2027)
+  gradeLevel?: '7' | '8' | '9' | 'VII' | 'VIII' | 'IX'; // Tingkat jenjang (mis. "VII" untuk siswa belum diplot)
+  admissionScore?: number; // Nilai masuk / seleksi SPMB (opsional)
   exitDate?: string; // Tanggal keluar / mutasi / lulus
   notes?: string; // Keterangan singkat tambahan
   // Kelulusan, Ijazah & Nilai Ujian Sekolah (US)

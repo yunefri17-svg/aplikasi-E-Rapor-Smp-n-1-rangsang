@@ -3059,6 +3059,50 @@ export default function App() {
     logActivity(currentUser, 'Kenaikan Kelas Siswa', `Memindahkan ${studentIds.length} siswa ke rombel tujuan.`);
   };
 
+  const handleBatchAssignClassrooms = (assignments: { studentId: string; classId: string }[]) => {
+    if (effectiveUser.role !== 'admin') {
+      pushAlert('error', 'Akses ditolak: Hanya Administrator yang dapat memplot pembagian lokal siswa.');
+      return;
+    }
+    if (!assignments || assignments.length === 0) return;
+    const assignMap = new Map(assignments.map((a) => [a.studentId, a.classId]));
+    const nowIso = new Date().toISOString();
+    const changed: Student[] = [];
+    markPendingMasterCollection('students');
+    updateDbAndSave((prev) => {
+      const updatedStudents = prev.students.map((s) => {
+        if (!assignMap.has(s.id)) return s;
+        const targetClassId = assignMap.get(s.id) ?? '';
+        if ((s.classId || '') === targetClassId) return s;
+        const targetCls = prev.classrooms.find((c) => c.id === targetClassId);
+        const next: Student = {
+          ...s,
+          classId: targetClassId,
+          gradeLevel: targetCls?.gradeLevel === '7' ? 'VII' : s.gradeLevel || 'VII',
+          updatedAt: nowIso
+        };
+        changed.push(next);
+        return next;
+      });
+      return { ...prev, students: updatedStudents };
+    }, true);
+    if (changed.length > 0) {
+      saveBatchToFirestoreDirect('students', changed)
+        .then((res) => {
+          if (res.success) {
+            clearPendingMasterCollection('students');
+            bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+          }
+        })
+        .catch(() => {});
+      logActivity(
+        currentUser,
+        'Pembagian Lokal Kelas VII',
+        `Menerapkan penempatan rombel untuk ${changed.length} peserta didik.`
+      );
+    }
+  };
+
   const handleBatchGraduation = (graduations: { studentId: string; diplomaNumber: string; graduationDate: string }[]) => {
     const nowIso = new Date().toISOString();
     const graduated: Student[] = [];
@@ -5709,6 +5753,7 @@ export default function App() {
               mutations={db.studentMutations || []}
               onSaveDecisions={handleSaveHomeroomNotes}
               onPromoteStudents={handlePromoteStudents}
+              onBatchAssignClassrooms={handleBatchAssignClassrooms}
               onSaveMutations={handleSaveMutations}
               onAddStudent={handleSaveStudent}
               onUpdateStudent={handleSaveStudent}
