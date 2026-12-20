@@ -25,6 +25,7 @@ import { resolveEffectiveGraduationDocSource } from '../utils/graduationSnapshot
 import { getTutWuriHandayaniDataUrl } from '../components/common/TutWuriHandayaniLogo';
 import { getMerantiLogoDataUrl } from '../components/common/MerantiLogo';
 import { sortSubjects } from '../utils/subjectSort';
+import { sortStudentsAlphabetically } from '../utils/studentSort';
 import { formatDisplayDate } from '../utils/dateFormat';
 import {
   DEFAULT_DIPLOMA_NUMBER,
@@ -878,10 +879,11 @@ export const generateClassBatchReportPDF = async (
   });
 
   const logoBase64 = mode === 'complete' ? await getTutWuriHandayaniDataUrl() : undefined;
-  const total = students.length;
+  const sortedStudents = sortStudentsAlphabetically(students);
+  const total = sortedStudents.length;
 
   for (let i = 0; i < total; i++) {
-    const student = students[i];
+    const student = sortedStudents[i];
     if (onProgress) {
       onProgress(i + 1, total, student.name);
     }

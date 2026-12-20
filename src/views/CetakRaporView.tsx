@@ -44,6 +44,7 @@ import { TutWuriHandayaniLogo } from '../components/common/TutWuriHandayaniLogo'
 import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
 import { sortClassrooms } from '../utils/classroomSort';
 import { sortSubjects } from '../utils/subjectSort';
+import { sortStudentsAlphabetically } from '../utils/studentSort';
 import { formatDisplayDate } from '../utils/dateFormat';
 import {
   resolveStudentAcceptedClass,
@@ -168,7 +169,9 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
     ? sortedClassrooms.filter((c) => c.id === currentUser.classId)
     : sortedClassrooms;
 
-  const classStudents = students.filter((s) => s.classId === selectedClass);
+  const classStudents = sortStudentsAlphabetically(
+    students.filter((s) => s.classId === selectedClass)
+  );
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
     preselectedStudentId || classStudents[0]?.id || students[0]?.id || ''
   );
@@ -440,8 +443,10 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
               value={selectedClass}
               onChange={(e) => {
                 setSelectedClass(e.target.value);
-                const nextClsStudents = students.filter((s) => s.classId === e.target.value);
-                if (nextClsStudents.length > 0) setSelectedStudentId(nextClsStudents[0].id);
+                const nextClsStudents = sortStudentsAlphabetically(
+                  students.filter((s) => s.classId === e.target.value)
+                );
+                setSelectedStudentId(nextClsStudents[0]?.id || '');
               }}
               className="px-3 py-2 rounded-lg border border-slate-300 font-bold bg-white text-slate-800"
             >
@@ -454,7 +459,7 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
           <div className="flex items-center gap-2">
             <span className="font-semibold text-slate-700">Pilih Siswa:</span>
             <select
-              value={selectedStudentId}
+              value={currentStudent?.id || ''}
               onChange={(e) => setSelectedStudentId(e.target.value)}
               className="px-3 py-2 rounded-lg border border-slate-300 font-bold bg-white text-slate-800 max-w-xs"
             >
