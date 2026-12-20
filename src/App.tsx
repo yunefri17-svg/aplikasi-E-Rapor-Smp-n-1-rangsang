@@ -348,6 +348,14 @@ export default function App() {
   };
 
   const handleSelectMenu = (menu: MenuId) => {
+    const adminOnlyMenus: MenuId[] = [
+      'pengolahan-nilai-us',
+      'transkrip-nilai',
+      'persuratan-kelulusan'
+    ];
+    if (adminOnlyMenus.includes(menu) && currentUser?.role !== 'admin') {
+      return;
+    }
     setActiveMenu(menu);
     try {
       localStorage.setItem('erapor_active_menu', menu);
@@ -5926,52 +5934,73 @@ export default function App() {
           )}
 
           {activeMenu === 'pengolahan-nilai-us' && (
-            <PengolahanNilaiUsView
-              school={db.schoolProfile}
-              students={db.students}
-              classrooms={db.classrooms}
-              subjects={db.subjects}
-              scores={db.scores}
-              currentUser={effectiveUser}
-              onSaveScores={handleSaveScores}
-              onSaveStudentUsScores={handleSaveStudentUsScores}
-              onUpdateSchoolSettings={handleUpdateSchoolSettings}
-              onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
-            />
+            effectiveUser.role === 'admin' ? (
+              <PengolahanNilaiUsView
+                school={db.schoolProfile}
+                students={db.students}
+                classrooms={db.classrooms}
+                subjects={db.subjects}
+                scores={db.scores}
+                currentUser={effectiveUser}
+                onSaveScores={handleSaveScores}
+                onSaveStudentUsScores={handleSaveStudentUsScores}
+                onUpdateSchoolSettings={handleUpdateSchoolSettings}
+                onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
+              />
+            ) : (
+              <SecurityAccessDenied
+                currentUser={effectiveUser}
+                customMessage="Akses Ditolak: Pengolahan Nilai S1–S6 & US hanya dapat diakses oleh Administrator."
+              />
+            )
           )}
 
           {activeMenu === 'transkrip-nilai' && (
-            <TranskripNilaiView
-              school={db.schoolProfile}
-              students={db.students}
-              classrooms={db.classrooms}
-              subjects={db.subjects}
-              scores={db.scores}
-              homeroomNotes={db.homeroomNotes}
-              graduationSnapshots={db.graduationSnapshots || []}
-              currentUser={effectiveUser}
-              onSaveScores={handleSaveScores}
-              onUpdateSchoolSettings={handleUpdateSchoolSettings}
-              onLockGraduationSnapshot={handleLockGraduationSnapshot}
-              onUnlockGraduationSnapshot={handleUnlockGraduationSnapshot}
-              onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
-            />
+            effectiveUser.role === 'admin' ? (
+              <TranskripNilaiView
+                school={db.schoolProfile}
+                students={db.students}
+                classrooms={db.classrooms}
+                subjects={db.subjects}
+                scores={db.scores}
+                homeroomNotes={db.homeroomNotes}
+                graduationSnapshots={db.graduationSnapshots || []}
+                currentUser={effectiveUser}
+                onSaveScores={handleSaveScores}
+                onUpdateSchoolSettings={handleUpdateSchoolSettings}
+                onLockGraduationSnapshot={handleLockGraduationSnapshot}
+                onUnlockGraduationSnapshot={handleUnlockGraduationSnapshot}
+                onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
+              />
+            ) : (
+              <SecurityAccessDenied
+                currentUser={effectiveUser}
+                customMessage="Akses Ditolak: Transkrip Nilai hanya dapat diakses oleh Administrator."
+              />
+            )
           )}
 
           {activeMenu === 'persuratan-kelulusan' && (
-            <PersuratanKelulusanView
-              school={db.schoolProfile}
-              students={db.students}
-              classrooms={db.classrooms}
-              subjects={db.subjects}
-              scores={db.scores}
-              graduationSnapshots={db.graduationSnapshots || []}
-              currentUser={effectiveUser}
-              onUpdateSchoolSettings={handleUpdateSchoolSettings}
-              onLockGraduationSnapshot={handleLockGraduationSnapshot}
-              onUnlockGraduationSnapshot={handleUnlockGraduationSnapshot}
-              onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
-            />
+            effectiveUser.role === 'admin' ? (
+              <PersuratanKelulusanView
+                school={db.schoolProfile}
+                students={db.students}
+                classrooms={db.classrooms}
+                subjects={db.subjects}
+                scores={db.scores}
+                graduationSnapshots={db.graduationSnapshots || []}
+                currentUser={effectiveUser}
+                onUpdateSchoolSettings={handleUpdateSchoolSettings}
+                onLockGraduationSnapshot={handleLockGraduationSnapshot}
+                onUnlockGraduationSnapshot={handleUnlockGraduationSnapshot}
+                onNavigate={(menuId) => handleSelectMenu(menuId as MenuId)}
+              />
+            ) : (
+              <SecurityAccessDenied
+                currentUser={effectiveUser}
+                customMessage="Akses Ditolak: Persuratan (SKL & Rata-Rata) hanya dapat diakses oleh Administrator."
+              />
+            )
           )}
 
           {activeMenu === 'kenaikan-kelas' && (
