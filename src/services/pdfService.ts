@@ -199,7 +199,6 @@ export const buildSchoolProfilePage = (
   school: SchoolProfile
 ) => {
   const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
 
   // Judul Halaman Resmi
   doc.setFont('helvetica', 'bold');
@@ -210,44 +209,40 @@ export const buildSchoolProfilePage = (
   doc.text('SEKOLAH MENENGAH PERTAMA', pageWidth / 2, 60, { align: 'center' });
   doc.text('( SMP )', pageWidth / 2, 67, { align: 'center' });
 
-  // Data Tabel Identitas Sekolah
+  // Data Tabel Identitas Sekolah (3 kolom agar tanda ':' sejajar rapi & tanpa tab)
   const schoolRows = [
-    ['Nama Sekolah', `:\t${school.name}`],
-    ['NPSN', `:\t${school.npsn}`],
-    ['NSS', `:\t${school.nss || '201040101001'}`],
-    [
-      'Alamat Sekolah',
-      `:\t${school.address}\n\tKode Pos : ${school.postalCode}, Telp. : ${school.phone || '-'}`
-    ],
-    ['Kelurahan / Desa', `:\t${school.desa}`],
-    ['Kecamatan', `:\t${school.kecamatan}`],
-    ['Kabupaten / Kota', `:\t${school.kabupaten}`],
-    ['Provinsi', `:\t${school.provinsi}`],
-    ['Website', `:\t${school.website}`],
-    ['E-mail', `:\t${school.email}`]
+    ['Nama Sekolah', ':', school.name || '-'],
+    ['NPSN', ':', school.npsn || '-'],
+    ['NSS', ':', school.nss || '-'],
+    ['Alamat Sekolah', ':', school.address || '-'],
+    ['Kode Pos', ':', school.postalCode || '-'],
+    ['Telepon', ':', school.phone || '-'],
+    ['Kelurahan / Desa', ':', school.desa || '-'],
+    ['Kecamatan', ':', school.kecamatan || '-'],
+    ['Kabupaten / Kota', ':', school.kabupaten || '-'],
+    ['Provinsi', ':', school.provinsi || '-'],
+    ['Website', ':', school.website || '-'],
+    ['E-mail', ':', school.email || '-']
   ];
 
   autoTable(doc, {
-    startY: 92,
+    startY: 90,
     body: schoolRows,
     theme: 'plain',
+    rowPageBreak: 'avoid',
     styles: {
       fontSize: 9.5,
-      cellPadding: 3.2,
+      cellPadding: 3,
       textColor: [20, 20, 20],
       font: 'helvetica'
     },
     columnStyles: {
-      0: { cellWidth: 48, fontStyle: 'normal' },
-      1: { cellWidth: 125 }
+      0: { cellWidth: 46, fontStyle: 'normal' },
+      1: { cellWidth: 5, halign: 'center' },
+      2: { cellWidth: 115 }
     },
     margin: { left: 24, right: 20 }
   });
-
-  // Nomor halaman formal di bawah
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.text('1', pageWidth / 2, pageHeight - 20, { align: 'center' });
 };
 
 /**

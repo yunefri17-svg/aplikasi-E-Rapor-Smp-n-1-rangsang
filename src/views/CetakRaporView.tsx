@@ -664,61 +664,75 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
 
               {/* Tabel Informasi Sekolah */}
               <div className="max-w-2xl mx-auto pt-6">
-                <table className="w-full text-xs sm:text-sm text-left">
+                <table className="w-full text-xs sm:text-sm text-left border-collapse">
                   <tbody className="divide-y divide-slate-100">
                     <tr>
                       <td className="w-48 py-2.5 font-semibold text-slate-700">Nama Sekolah</td>
-                      <td className="py-2.5 font-bold text-slate-900">: {school.name}</td>
+                      <td className="w-4 py-2.5 text-center font-semibold text-slate-700">:</td>
+                      <td className="py-2.5 font-bold text-slate-900">{school.name || '-'}</td>
                     </tr>
                     <tr>
                       <td className="py-2.5 font-semibold text-slate-700">NPSN</td>
-                      <td className="py-2.5 font-mono text-slate-900">: {school.npsn}</td>
+                      <td className="py-2.5 text-center font-semibold text-slate-700">:</td>
+                      <td className="py-2.5 font-mono text-slate-900">{school.npsn || '-'}</td>
                     </tr>
                     <tr>
                       <td className="py-2.5 font-semibold text-slate-700">NSS</td>
-                      <td className="py-2.5 font-mono text-slate-900">: {school.nss || '201040101001'}</td>
+                      <td className="py-2.5 text-center font-semibold text-slate-700">:</td>
+                      <td className="py-2.5 font-mono text-slate-900">{school.nss || '-'}</td>
                     </tr>
                     <tr>
                       <td className="py-2.5 font-semibold text-slate-700 align-top">Alamat Sekolah</td>
-                      <td className="py-2.5 text-slate-900">
-                        <div>: {school.address}</div>
-                        <div className="text-xs text-slate-600 pl-2 mt-0.5">
-                          Kode Pos: {school.postalCode}, Telp.: {school.phone || '-'}
-                        </div>
-                      </td>
+                      <td className="py-2.5 text-center font-semibold text-slate-700 align-top">:</td>
+                      <td className="py-2.5 text-slate-900">{school.address || '-'}</td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 font-semibold text-slate-700">Kode Pos</td>
+                      <td className="py-2.5 text-center font-semibold text-slate-700">:</td>
+                      <td className="py-2.5 font-mono text-slate-900">{school.postalCode || '-'}</td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 font-semibold text-slate-700">Telepon</td>
+                      <td className="py-2.5 text-center font-semibold text-slate-700">:</td>
+                      <td className="py-2.5 font-mono text-slate-900">{school.phone || '-'}</td>
                     </tr>
                     <tr>
                       <td className="py-2.5 font-semibold text-slate-700">Kelurahan / Desa</td>
-                      <td className="py-2.5 text-slate-900">: {school.desa}</td>
+                      <td className="py-2.5 text-center font-semibold text-slate-700">:</td>
+                      <td className="py-2.5 text-slate-900">{school.desa || '-'}</td>
                     </tr>
                     <tr>
                       <td className="py-2.5 font-semibold text-slate-700">Kecamatan</td>
-                      <td className="py-2.5 text-slate-900">: {school.kecamatan}</td>
+                      <td className="py-2.5 text-center font-semibold text-slate-700">:</td>
+                      <td className="py-2.5 text-slate-900">{school.kecamatan || '-'}</td>
                     </tr>
                     <tr>
                       <td className="py-2.5 font-semibold text-slate-700">Kabupaten / Kota</td>
-                      <td className="py-2.5 text-slate-900">: {school.kabupaten}</td>
+                      <td className="py-2.5 text-center font-semibold text-slate-700">:</td>
+                      <td className="py-2.5 text-slate-900">{school.kabupaten || '-'}</td>
                     </tr>
                     <tr>
                       <td className="py-2.5 font-semibold text-slate-700">Provinsi</td>
-                      <td className="py-2.5 text-slate-900">: {school.provinsi}</td>
+                      <td className="py-2.5 text-center font-semibold text-slate-700">:</td>
+                      <td className="py-2.5 text-slate-900">{school.provinsi || '-'}</td>
                     </tr>
                     <tr>
                       <td className="py-2.5 font-semibold text-slate-700">Website</td>
-                      <td className="py-2.5 text-blue-700 font-mono text-xs">: {school.website}</td>
+                      <td className="py-2.5 text-center font-semibold text-slate-700">:</td>
+                      <td className={`py-2.5 text-xs ${school.website ? 'text-blue-700 font-mono' : 'text-slate-500'}`}>
+                        {school.website || '-'}
+                      </td>
                     </tr>
                     <tr>
                       <td className="py-2.5 font-semibold text-slate-700">E-mail</td>
-                      <td className="py-2.5 text-blue-700 font-mono text-xs">: {school.email}</td>
+                      <td className="py-2.5 text-center font-semibold text-slate-700">:</td>
+                      <td className={`py-2.5 text-xs ${school.email ? 'text-blue-700 font-mono' : 'text-slate-500'}`}>
+                        {school.email || '-'}
+                      </td>
                     </tr>
                   </tbody>
                 </table>
               </div>
-            </div>
-
-            {/* Nomor Halaman di Bawah */}
-            <div className="text-center pb-4 text-slate-500 font-medium">
-              1
             </div>
           </div>
         )}
