@@ -77,7 +77,9 @@ import {
   PendingSyncDocsMap,
   mergePendingSyncDocs,
   removePendingSyncDocs,
-  countPendingSyncDocs
+  countPendingSyncDocs,
+  shouldFilterCollectionByActiveYear,
+  getMasterCollectionsToPrune
 } from '../utils/cloudSyncHelpers';
 
 export type CloudSyncStatus = 'connected' | 'syncing' | 'synced' | 'offline' | 'error' | 'quota_exceeded';
@@ -1128,66 +1130,51 @@ export async function syncAllToFirestore(
       }
     };
 
-    // 0. Prune deleted master items from Cloud Firestore so deleted records don't persist in cloud
-    try {
-      const [remoteTeachers, remoteStudents, remoteClassrooms, remoteSubjects, remoteAssessments] = await Promise.all([
-        getDocs(collection(db, 'teachers')),
-        getDocs(collection(db, 'students')),
-        getDocs(collection(db, 'classrooms')),
-        getDocs(collection(db, 'subjects')),
-        getDocs(collection(db, 'assessments'))
-      ]);
+    // 0. Selective prune: ONLY read & prune master collections that actually have pending deletes.
+    // Avoids 5 full collection getDocs() scans when no master documents were deleted.
+    const collectionsToPrune = getMasterCollectionsToPrune(getPendingDocDeletesMap());
+    if (collectionsToPrune.length > 0) {
+      try {
+        const localIdMap: Record<string, Set<string>> = {
+          teachers: new Set(dbData.teachers.map((t) => sanitizeDocId(t.id))),
+          students: new Set(dbData.students.map((s) => sanitizeDocId(s.id))),
+          classrooms: new Set(dbData.classrooms.map((c) => sanitizeDocId(c.id))),
+          subjects: new Set(dbData.subjects.map((s) => sanitizeDocId(s.id))),
+          assessments: new Set(dbData.learningObjectives.map((tp) => sanitizeDocId(tp.id)))
+        };
 
-      const localTeacherIds = new Set(dbData.teachers.map((t) => sanitizeDocId(t.id)));
-      const localStudentIds = new Set(dbData.students.map((s) => sanitizeDocId(s.id)));
-      const localClassIds = new Set(dbData.classrooms.map((c) => sanitizeDocId(c.id)));
-      const localSubjectIds = new Set(dbData.subjects.map((s) => sanitizeDocId(s.id)));
-      const localObjectiveIds = new Set(dbData.learningObjectives.map((tp) => sanitizeDocId(tp.id)));
+        const pruneSnaps = await Promise.all(
+          collectionsToPrune.map(async (collName) => ({
+            collName,
+            snap: await getDocs(collection(db, collName))
+          }))
+        );
 
-      const pruneBatch = writeBatch(db);
-      let pruneCount = 0;
+        const pruneBatch = writeBatch(db);
+        let pruneCount = 0;
 
-      remoteTeachers.docs.forEach((docSnap) => {
-        if (!localTeacherIds.has(docSnap.id) || isEntityDeleted('teachers', docSnap.id)) {
-          pruneBatch.delete(docSnap.ref);
-          pruneCount++;
-        }
-      });
-      remoteStudents.docs.forEach((docSnap) => {
-        if (!localStudentIds.has(docSnap.id) || isEntityDeleted('students', docSnap.id)) {
-          pruneBatch.delete(docSnap.ref);
-          pruneCount++;
-        }
-      });
-      remoteClassrooms.docs.forEach((docSnap) => {
-        if (!localClassIds.has(docSnap.id) || isEntityDeleted('classrooms', docSnap.id)) {
-          pruneBatch.delete(docSnap.ref);
-          pruneCount++;
-        }
-      });
-      remoteSubjects.docs.forEach((docSnap) => {
-        if (!localSubjectIds.has(docSnap.id) || isEntityDeleted('subjects', docSnap.id)) {
-          pruneBatch.delete(docSnap.ref);
-          pruneCount++;
-        }
-      });
-      remoteAssessments.docs.forEach((docSnap) => {
-        if (
-          !localObjectiveIds.has(docSnap.id) ||
-          isEntityDeleted('assessments', docSnap.id) ||
-          isEntityDeleted('learningObjectives', docSnap.id)
-        ) {
-          pruneBatch.delete(docSnap.ref);
-          pruneCount++;
-        }
-      });
+        pruneSnaps.forEach(({ collName, snap }) => {
+          const localIds = localIdMap[collName];
+          snap.docs.forEach((docSnap) => {
+            const isDeleted =
+              collName === 'assessments'
+                ? isEntityDeleted('assessments', docSnap.id) ||
+                  isEntityDeleted('learningObjectives', docSnap.id)
+                : isEntityDeleted(collName, docSnap.id);
+            if (!localIds.has(docSnap.id) || isDeleted) {
+              pruneBatch.delete(docSnap.ref);
+              pruneCount++;
+            }
+          });
+        });
 
-      if (pruneCount > 0) {
-        onProgress?.(`Membersihkan ${pruneCount} data terhapus di Cloud...`);
-        await withTimeout(pruneBatch.commit(), 15000);
+        if (pruneCount > 0) {
+          onProgress?.(`Membersihkan ${pruneCount} data terhapus di Cloud...`);
+          await withTimeout(pruneBatch.commit(), 15000);
+        }
+      } catch (pruneErr) {
+        console.warn('Prune master docs note (non-fatal):', pruneErr);
       }
-    } catch (pruneErr) {
-      console.warn('Prune master docs note (non-fatal):', pruneErr);
     }
 
     // 1. School profile (1 doc)
@@ -2005,8 +1992,11 @@ export async function fetchFromFirestoreDetailed(
     appState?: Record<string, any>;
     hasLocalMasterData?: boolean;
     hasLocalOperationalData?: boolean;
+    activeAcademicYear?: string;
+    activeSemester?: 'Ganjil' | 'Genap';
   }
 ): Promise<FetchFromFirestoreResult> {
+  const effectiveAcademicYear = options?.activeAcademicYear?.trim() || '';
   if (forceRead) {
     isReadQuotaExhausted = false;
     try {
@@ -2200,10 +2190,22 @@ export async function fetchFromFirestoreDetailed(
   }
 
   const skippedRes = (): Promise<SafeQueryRes<null>> => Promise.resolve({ ok: true, value: null });
-  const opColQuery = (collName: string) =>
-    incrementalSinceIso
-      ? query(collection(db, collName), where('updatedAt', '>=', incrementalSinceIso))
-      : collection(db, collName);
+  const opColQuery = (collName: string) => {
+    if (incrementalSinceIso) {
+      return query(collection(db, collName), where('updatedAt', '>=', incrementalSinceIso));
+    }
+    if (
+      shouldFilterCollectionByActiveYear({
+        collectionName: collName,
+        forceRead,
+        incrementalSinceIso,
+        activeAcademicYear: effectiveAcademicYear
+      })
+    ) {
+      return query(collection(db, collName), where('academicYear', '==', effectiveAcademicYear));
+    }
+    return collection(db, collName);
+  };
   const fetchStartIso = new Date().toISOString();
 
   try {
@@ -2284,9 +2286,9 @@ export async function fetchFromFirestoreDetailed(
           ? skippedRes()
           : safeQuery(getDocs(query(collection(db, 'application_settings'), where('docType', '==', 'graduation_snapshot')))),
         skipColMap.academic_years ? skippedRes() : safeQuery(getDocs(collection(db, 'academic_years'))),
-        skipColMap.student_mutations ? skippedRes() : safeQuery(getDocs(collection(db, 'student_mutations'))),
+        skipColMap.student_mutations ? skippedRes() : safeQuery(getDocs(opColQuery('student_mutations'))),
         skipColMap.student_achievements ? skippedRes() : safeQuery(getDocs(collection(db, 'student_achievements'))),
-        skipColMap.kokurikuler_projects ? skippedRes() : safeQuery(getDocs(collection(db, 'kokurikuler_projects')))
+        skipColMap.kokurikuler_projects ? skippedRes() : safeQuery(getDocs(opColQuery('kokurikuler_projects')))
       ]),
       25000
     );
@@ -2453,13 +2455,13 @@ export async function fetchFromFirestoreDetailed(
       return { status: 'empty', data: null };
     }
 
+    markBootCheckDone();
     if (firstQuotaErr) {
       // Partial read quota hit: record without disabling reads that already succeeded
       await markQuotaExceeded((firstQuotaErr as any).err?.message, 'read');
     } else {
       try {
         const nowMsStr = String(Date.now());
-        markBootCheckDone();
         if (!skipMasterFetch) {
           localStorage.setItem(MASTER_SYNCED_AT_KEY, nowMsStr);
         }
@@ -3847,3 +3849,61 @@ export async function saveGraduationSnapshotDirect(
     };
   }
 }
+
+export const AUTO_BOOT_SYNC_STORAGE_KEY = 'erapor_auto_boot_sync_enabled_v1';
+
+/**
+ * Returns whether automatic full Cloud reads on page load are enabled.
+ * Defaults to FALSE (strict Local-First mode) so opening/refreshing/deploying the app
+ * never burns ~15K–22K Firestore read units automatically.
+ */
+export function isAutoBootCloudSyncEnabled(): boolean {
+  try {
+    return localStorage.getItem(AUTO_BOOT_SYNC_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setAutoBootCloudSyncEnabled(enabled: boolean): void {
+  try {
+    if (enabled) {
+      localStorage.setItem(AUTO_BOOT_SYNC_STORAGE_KEY, 'true');
+    } else {
+      localStorage.removeItem(AUTO_BOOT_SYNC_STORAGE_KEY);
+    }
+  } catch {}
+}
+
+/**
+ * Ultra-lightweight bootstrap for brand-new browsers/devices with empty localStorage:
+ * reads ONLY `schools/smpn1rangsang` + `users` (~25 tiny docs max) so users can log in
+ * without triggering a 35-collection (~22K read unit) full database download.
+ */
+export async function fetchLoginBootstrapFromFirestore(): Promise<{
+  schoolProfile?: SchoolProfile;
+  users?: User[];
+}> {
+  if (isReadQuotaExhausted) return {};
+  try {
+    await withTimeout(ensureFirebaseAuth(), 8000).catch(() => {});
+    const [schoolSnap, usersSnap] = await withTimeout(
+      Promise.all([
+        getDoc(doc(db, 'schools', 'smpn1rangsang')).catch(() => null),
+        getDocs(collection(db, 'users')).catch(() => null)
+      ]),
+      12000
+    );
+    markBootCheckDone();
+    return {
+      ...(schoolSnap && schoolSnap.exists() ? { schoolProfile: schoolSnap.data() as SchoolProfile } : {}),
+      ...(usersSnap && !usersSnap.empty ? { users: usersSnap.docs.map((d) => d.data() as User) } : {})
+    };
+  } catch (err: any) {
+    if (isQuotaExceededError(err)) {
+      await markQuotaExceeded(err?.message, 'read');
+    }
+    return {};
+  }
+}
+

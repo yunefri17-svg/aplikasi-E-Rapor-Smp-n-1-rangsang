@@ -144,6 +144,8 @@ import {
   resetTombstonesForJsonRestore,
   getJsonRestoredAtMs,
   getLastBootCheckMs,
+  isAutoBootCloudSyncEnabled,
+  fetchLoginBootstrapFromFirestore,
   markRestoredMasterCollectionsPending,
   markNotificationsReadInFirestore
 } from './services/firebaseSync';
@@ -1175,8 +1177,58 @@ export default function App() {
           (localBeforeBoot.dailyAssessments?.length || 0) > 0 ||
           localBeforeBoot.learningObjectives.length > 0;
 
-        // Quota shield: on rapid reloads/refreshes with warm local data, skip hitting Cloud Firestore
-        // for 15 minutes (manual sync button always bypasses this cooldown).
+        // Strict Local-First Quota Shield:
+        // Never auto-download all 35 Firestore collections (~15K–22K read units!) on page load,
+        // refresh, login, or fresh deploy. Users pull Cloud updates explicitly via "Sinkronkan"
+        // or seed new devices at 0 reads via Backup/Restore .json.
+        if (!isAutoBootCloudSyncEnabled()) {
+          if (hasLocalMasterData && hasLocalOperationalData) {
+            setCloudSyncState((prev) => ({
+              ...prev,
+              status: isReadQuotaExhaustedNow() ? 'quota_exceeded' : 'connected',
+              isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+              message:
+                'Mode Hemat Kuota (Lokal-Utama): Data siap dari penyimpanan browser (0 baca Cloud). Klik Sinkronkan jika butuh data terbaru.'
+            }));
+            if (hasPendingLocalSyncChanges()) {
+              flushPendingLocalChangesDirect(dbRef.current, currentUser || undefined).catch(() => {});
+            }
+            if (!isReadQuotaExhaustedNow()) {
+              startRealtimeSync();
+            }
+            return;
+          }
+
+          // Brand-new browser/deploy with empty local storage:
+          // fetch ONLY schools + users (~25 tiny docs) so login works without a 22K-read spike.
+          const lastBootMs = getLastBootCheckMs();
+          if (!lastBootMs || Date.now() - lastBootMs >= 5 * 60 * 1000) {
+            const boot = await fetchLoginBootstrapFromFirestore();
+            if (!isMounted) return;
+            if (boot.schoolProfile || (boot.users && boot.users.length > 0)) {
+              setDb((prev) => {
+                const updated: AppDatabase = syncUsersWithTeachers({
+                  ...prev,
+                  ...(boot.schoolProfile ? { schoolProfile: boot.schoolProfile } : {}),
+                  ...(boot.users && boot.users.length > 0 ? { users: boot.users } : {})
+                });
+                dbRef.current = updated;
+                saveDatabase(updated);
+                return updated;
+              });
+            }
+          }
+          setCloudSyncState((prev) => ({
+            ...prev,
+            status: isReadQuotaExhaustedNow() ? 'quota_exceeded' : 'connected',
+            isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+            message:
+              'Mode Hemat Kuota: Akun & profil sekolah siap. Klik "Sinkronkan" atau pulihkan file .json untuk memuat seluruh data nilai.'
+          }));
+          return;
+        }
+
+        // Optional auto-boot check (only when explicitly enabled by user)
         const lastBootCheckMs = getLastBootCheckMs();
         if (
           hasLocalMasterData &&
@@ -1214,7 +1266,9 @@ export default function App() {
         const fetchRes = await fetchFromFirestoreDetailed(false, {
           appState: conn.appState,
           hasLocalMasterData,
-          hasLocalOperationalData
+          hasLocalOperationalData,
+          activeAcademicYear: localBeforeBoot.schoolProfile.activeAcademicYear,
+          activeSemester: localBeforeBoot.schoolProfile.activeSemester
         });
         if (!isMounted) return;
 
@@ -1994,7 +2048,9 @@ export default function App() {
       const fetchRes = await fetchFromFirestoreDetailed(false, {
         appState: effectiveAppState,
         hasLocalMasterData,
-        hasLocalOperationalData
+        hasLocalOperationalData,
+        activeAcademicYear: currentSnapshot.schoolProfile.activeAcademicYear,
+        activeSemester: currentSnapshot.schoolProfile.activeSemester
       });
       const currentLocal = dbRef.current;
 

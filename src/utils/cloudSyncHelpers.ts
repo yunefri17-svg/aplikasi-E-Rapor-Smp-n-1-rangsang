@@ -808,4 +808,68 @@ export function shouldFetchCollectionByVersion(input: {
   return true;
 }
 
+export const PERIOD_SCOPED_COLLECTIONS = new Set<string>([
+  'assessment_scores',
+  'attendance',
+  'homeroom_notes',
+  'student_extracurriculars',
+  'formative_assessments',
+  'summative_assessments',
+  'summative_chapters',
+  'summative_plans',
+  'kokurikuler_groups',
+  'kokurikuler_activities',
+  'kokurikuler_scores',
+  'kokurikuler_descriptions',
+  'student_mutations',
+  'kokurikuler_projects'
+]);
+
+/**
+ * Returns true when daily Cloud sync should filter a period-scoped collection to the
+ * active academic year (single-field index only — avoids composite index errors while
+ * cutting multi-year S1–S6 archive reads on fresh/daily pulls).
+ */
+export function shouldFilterCollectionByActiveYear(input: {
+  collectionName: string;
+  forceRead: boolean;
+  incrementalSinceIso?: string | null;
+  activeAcademicYear?: string | null;
+}): boolean {
+  const { collectionName, forceRead, incrementalSinceIso, activeAcademicYear } = input;
+  if (forceRead) return false;
+  if (incrementalSinceIso) return false;
+  if (!activeAcademicYear || !String(activeAcademicYear).trim()) return false;
+  return PERIOD_SCOPED_COLLECTIONS.has(String(collectionName || '').trim());
+}
+
+export const PRUNABLE_MASTER_COLLECTIONS = [
+  'teachers',
+  'students',
+  'classrooms',
+  'subjects',
+  'assessments'
+] as const;
+
+export type PrunableMasterCollection = (typeof PRUNABLE_MASTER_COLLECTIONS)[number];
+
+/**
+ * Returns ONLY master collections that have explicit pending deletes so syncAllToFirestore
+ * avoids 5 unnecessary full-collection getDocs() scans when nothing was deleted.
+ */
+export function getMasterCollectionsToPrune(
+  pendingDeleteMap?: Record<string, string[] | undefined> | null
+): PrunableMasterCollection[] {
+  if (!pendingDeleteMap || typeof pendingDeleteMap !== 'object') return [];
+  return PRUNABLE_MASTER_COLLECTIONS.filter((coll) => {
+    const ids = pendingDeleteMap[coll];
+    if (Array.isArray(ids) && ids.length > 0) return true;
+    if (coll === 'assessments') {
+      const legacyIds = pendingDeleteMap.learningObjectives;
+      if (Array.isArray(legacyIds) && legacyIds.length > 0) return true;
+    }
+    return false;
+  });
+}
+
 
