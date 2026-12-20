@@ -50,6 +50,8 @@ interface KenaikanKelasViewProps {
   onSaveMutations?: (mutations: StudentMutation[]) => void;
   onAddStudent?: (student: Student) => void;
   onUpdateStudent?: (student: Student) => void;
+  onImportStudents?: (newStudents: Student[]) => void;
+  onUpdateExistingStudents?: (updatedStudents: Student[], scopeLabel?: string) => void;
   onBatchGraduation?: (graduations: { studentId: string; diplomaNumber: string; graduationDate: string }[]) => void;
   onLockGraduationSnapshot?: (snapshot: GraduationSnapshot) => void;
   onUnlockGraduationSnapshot?: (snapshotId: string) => void;
@@ -76,6 +78,8 @@ export const KenaikanKelasView: React.FC<KenaikanKelasViewProps> = ({
   onSaveMutations,
   onAddStudent,
   onUpdateStudent,
+  onImportStudents,
+  onUpdateExistingStudents,
   onBatchGraduation,
   onLockGraduationSnapshot,
   onUnlockGraduationSnapshot,
@@ -716,6 +720,8 @@ export const KenaikanKelasView: React.FC<KenaikanKelasViewProps> = ({
           students={students}
           currentUser={currentUser}
           onAddStudent={onAddStudent}
+          onImportStudents={onImportStudents}
+          onUpdateExistingStudents={onUpdateExistingStudents}
           onBatchAssignClassrooms={onBatchAssignClassrooms}
         />
       )}

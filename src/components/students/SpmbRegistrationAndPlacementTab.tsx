@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   UserPlus,
   Check,
@@ -8,12 +8,23 @@ import {
   Search,
   RotateCcw,
   AlertCircle,
-  AlertTriangle
+  AlertTriangle,
+  Download,
+  Upload,
+  FileSpreadsheet,
+  X
 } from 'lucide-react';
 import {
   checkStudentIdentityConsistency,
-  findDuplicateNisnStudent
+  findDuplicateNisnStudent,
+  mergeStudentUpdateFromImport
 } from '../../utils/dataValidationHelper';
+import {
+  downloadSpmbImportTemplate,
+  exportSpmbStudentsToExcel,
+  parseSpmbStudentExcelFile,
+  ParseSpmbResult
+} from '../../services/excelService';
 import { Classroom, Student, User } from '../../types/erapor';
 import { formatDisplayDate } from '../../utils/dateFormat';
 import {
@@ -36,6 +47,8 @@ interface SpmbRegistrationAndPlacementTabProps {
   students: Student[];
   currentUser: User;
   onAddStudent?: (student: Student) => void;
+  onImportStudents?: (newStudents: Student[]) => void;
+  onUpdateExistingStudents?: (updatedStudents: Student[], scopeLabel?: string) => void;
   onBatchAssignClassrooms?: (assignments: { studentId: string; classId: string }[]) => void;
 }
 
@@ -110,11 +123,24 @@ export const SpmbRegistrationAndPlacementTab: React.FC<SpmbRegistrationAndPlacem
   students,
   currentUser,
   onAddStudent,
+  onImportStudents,
+  onUpdateExistingStudents,
   onBatchAssignClassrooms
 }) => {
   const isAdmin = currentUser.role === 'admin';
   const [form, setForm] = useState<SpmbFormState>(createInitialFormState);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Excel Export / Import state
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
+  const [excelParseResult, setExcelParseResult] = useState<ParseSpmbResult | null>(null);
+  const [excelFileName, setExcelFileName] = useState<string>('');
+  const [isParsingExcel, setIsParsingExcel] = useState<boolean>(false);
+  const [updateExistingOnImport, setUpdateExistingOnImport] = useState<boolean>(false);
+  const [excelNotice, setExcelNotice] = useState<{
+    type: 'success' | 'error' | 'info';
+    text: string;
+  } | null>(null);
 
   // Plotting state
   const [maxQuota, setMaxQuota] = useState<number>(32);
@@ -128,6 +154,7 @@ export const SpmbRegistrationAndPlacementTab: React.FC<SpmbRegistrationAndPlacem
   const [plotNotice, setPlotNotice] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   const targetRooms = useMemo(() => resolveGrade7TargetClassrooms(classrooms), [classrooms]);
+  const classNameMap = useMemo(() => new Map(classrooms.map((c) => [c.id, formatGrade7ShortLabel(c)])), [classrooms]);
   const liveAge = useMemo(() => calculateStudentAge(form.dob), [form.dob]);
 
   const duplicateNisnMatch = useMemo(
@@ -413,8 +440,391 @@ export const SpmbRegistrationAndPlacementTab: React.FC<SpmbRegistrationAndPlacem
     }
   };
 
+  const excelPreviewBreakdown = useMemo(() => {
+    if (!excelParseResult) return null;
+    const newEntries: typeof excelParseResult.entries = [];
+    const existingEntries: {
+      entry: (typeof excelParseResult.entries)[number];
+      existing: Student;
+      classLabel: string;
+      updated: Student;
+      changesCount: number;
+    }[] = [];
+
+    excelParseResult.entries.forEach((entry) => {
+      const dup = findDuplicateNisnStudent(entry.student.nisn, students, classrooms);
+      if (!dup) {
+        newEntries.push(entry);
+      } else {
+        const merged = mergeStudentUpdateFromImport(dup.student, entry.updatePatch, 'filled_fields');
+        existingEntries.push({
+          entry,
+          existing: dup.student,
+          classLabel: dup.classLabel,
+          updated: merged.updated,
+          changesCount: merged.changes.length
+        });
+      }
+    });
+
+    const updatableCount = existingEntries.filter((e) => e.changesCount > 0).length;
+    return { newEntries, existingEntries, updatableCount };
+  }, [excelParseResult, students, classrooms]);
+
+  const handleResetExcelImport = () => {
+    setExcelParseResult(null);
+    setExcelFileName('');
+    setUpdateExistingOnImport(false);
+    if (excelInputRef.current) excelInputRef.current.value = '';
+  };
+
+  const handleSpmbExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!isAdmin) {
+      setExcelNotice({ type: 'error', text: 'Hanya Administrator yang dapat mengimpor file Excel SPMB.' });
+      return;
+    }
+
+    setExcelFileName(file.name);
+    setIsParsingExcel(true);
+    setExcelNotice(null);
+    setExcelParseResult(null);
+    setUpdateExistingOnImport(false);
+
+    try {
+      const parsed = await parseSpmbStudentExcelFile(file, classrooms, SPMB_DEFAULT_ENTRY_YEAR);
+      setExcelParseResult(parsed);
+      if (parsed.totalRows === 0) {
+        setExcelNotice({
+          type: 'info',
+          text: 'File Excel terbaca, tetapi belum ada baris data calon siswa untuk diimpor.'
+        });
+      }
+    } catch (err: any) {
+      setExcelNotice({
+        type: 'error',
+        text: err?.message || 'Gagal memproses file Excel SPMB.'
+      });
+    } finally {
+      setIsParsingExcel(false);
+    }
+  };
+
+  const handleApplySpmbExcelImport = () => {
+    if (!isAdmin || !excelPreviewBreakdown) return;
+
+    const nowTs = Date.now();
+    const newStudents: Student[] = [];
+    const updatedStudents: Student[] = [];
+
+    excelPreviewBreakdown.newEntries.forEach((item, idx) => {
+      const dupRuntime = findDuplicateNisnStudent(item.student.nisn, students, classrooms);
+      if (dupRuntime) return;
+      newStudents.push({
+        ...item.student,
+        id: `std-spmb-${nowTs}-${idx}`
+      });
+    });
+
+    if (updateExistingOnImport) {
+      excelPreviewBreakdown.existingEntries.forEach((item) => {
+        if (item.changesCount > 0) {
+          updatedStudents.push(item.updated);
+        }
+      });
+    }
+
+    if (newStudents.length === 0 && updatedStudents.length === 0) {
+      setExcelNotice({
+        type: 'info',
+        text: 'Tidak ada data baru atau perubahan yang siap disimpan.'
+      });
+      return;
+    }
+
+    if (newStudents.length > 0) {
+      if (onImportStudents) {
+        onImportStudents(newStudents);
+      } else if (onAddStudent) {
+        newStudents.forEach((st) => onAddStudent(st));
+      }
+    }
+
+    if (updatedStudents.length > 0 && onUpdateExistingStudents) {
+      onUpdateExistingStudents(updatedStudents, 'SPMB Excel');
+    }
+
+    const parts: string[] = [];
+    if (newStudents.length > 0) {
+      parts.push(`${newStudents.length} pendaftar baru ditambahkan`);
+    }
+    if (updatedStudents.length > 0) {
+      parts.push(`${updatedStudents.length} data pendaftar existing diperbarui`);
+    }
+
+    setExcelNotice({
+      type: 'success',
+      text: `Impor Excel SPMB selesai: ${parts.join(' dan ')}. Data otomatis masuk daftar Pembagian Lokal & tersinkron ke Cloud.`
+    });
+    handleResetExcelImport();
+  };
+
   return (
     <div className="space-y-6">
+      {/* ==================== PANEL EKSPOR & IMPOR EXCEL SPMB ==================== */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+              Ekspor &amp; Impor Excel SPMB {SPMB_DEFAULT_ENTRY_YEAR}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Admin dapat mengisi biodata pendaftar secara offline di Excel menggunakan template resmi, lalu mengimpor sekaligus ke aplikasi (atau ekspor data SPMB yang sudah ada).
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => downloadSpmbImportTemplate(classrooms, SPMB_DEFAULT_ENTRY_YEAR)}
+              className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-600" />
+              Unduh Template Excel
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                exportSpmbStudentsToExcel(spmbStudents, classrooms, SPMB_DEFAULT_ENTRY_YEAR)
+              }
+              disabled={spmbStudents.length === 0}
+              className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+              Ekspor Data SPMB ({spmbStudents.length})
+            </button>
+
+            <label
+              className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition ${
+                isAdmin && !isParsingExcel
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                  : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+              }`}
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {isParsingExcel ? 'Membaca Excel...' : 'Impor Excel SPMB'}
+              <input
+                ref={excelInputRef}
+                type="file"
+                accept=".xlsx,.xls"
+                disabled={!isAdmin || isParsingExcel}
+                onChange={handleSpmbExcelFileChange}
+                className="hidden"
+              />
+            </label>
+          </div>
+        </div>
+
+        {excelNotice && (
+          <div
+            className={`px-3.5 py-2.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 ${
+              excelNotice.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : excelNotice.type === 'error'
+                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : 'bg-blue-50 border-blue-200 text-blue-800'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {excelNotice.type === 'success' ? (
+                <Check className="w-4 h-4 shrink-0" />
+              ) : excelNotice.type === 'error' ? (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{excelNotice.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setExcelNotice(null)}
+              className="text-current opacity-60 hover:opacity-100 cursor-pointer"
+              aria-label="Tutup pesan"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {excelParseResult && excelPreviewBreakdown && (
+          <div className="border border-slate-200 rounded-lg bg-slate-50/70 p-4 space-y-3 text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
+              <div>
+                <div className="font-bold text-slate-900">
+                  Pratinjau Impor: <span className="font-mono text-emerald-700">{excelFileName}</span>
+                </div>
+                <div className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+                  {excelParseResult.totalRows} baris dibaca ·{' '}
+                  <strong className="text-emerald-700">
+                    {excelPreviewBreakdown.newEntries.length} siswa baru siap diimpor
+                  </strong>
+                  {excelPreviewBreakdown.existingEntries.length > 0 && (
+                    <>
+                      {' '}
+                      ·{' '}
+                      <strong className="text-amber-700">
+                        {excelPreviewBreakdown.existingEntries.length} NISN sudah terdaftar
+                      </strong>
+                    </>
+                  )}
+                  {excelParseResult.errors.length > 0 && (
+                    <>
+                      {' '}
+                      ·{' '}
+                      <strong className="text-rose-700">
+                        {excelParseResult.errors.length} baris ditolak
+                      </strong>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleResetExcelImport}
+                  className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApplySpmbExcelImport}
+                  disabled={
+                    !isAdmin ||
+                    (excelPreviewBreakdown.newEntries.length === 0 &&
+                      (!updateExistingOnImport || excelPreviewBreakdown.updatableCount === 0))
+                  }
+                  className="px-4 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Simpan ke Data Siswa
+                </button>
+              </div>
+            </div>
+
+            {excelPreviewBreakdown.existingEntries.length > 0 && (
+              <label className="flex items-start gap-2 px-3 py-2 rounded-md border border-amber-200 bg-amber-50/70 text-amber-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={updateExistingOnImport}
+                  onChange={(e) => setUpdateExistingOnImport(e.target.checked)}
+                  className="mt-0.5 rounded border-amber-400"
+                />
+                <span>
+                  <strong>Perbarui data pendaftar yang NISN-nya sudah ada</strong> (
+                  {excelPreviewBreakdown.updatableCount} siswa memiliki pembaruan kolom; kolom kosong di Excel tidak akan menimpa data yang sudah terisi).
+                </span>
+              </label>
+            )}
+
+            {excelParseResult.errors.length > 0 && (
+              <div className="px-3 py-2 rounded-md border border-rose-200 bg-rose-50 text-rose-900 space-y-1 max-h-28 overflow-y-auto">
+                <div className="font-bold">Baris Error ({excelParseResult.errors.length}):</div>
+                {excelParseResult.errors.map((err, i) => (
+                  <div key={i} className="text-[11px]">
+                    • {err}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {excelParseResult.warnings.length > 0 && (
+              <div className="px-3 py-2 rounded-md border border-amber-200 bg-amber-50 text-amber-900 space-y-1 max-h-28 overflow-y-auto">
+                <div className="font-bold">Peringatan Validasi ({excelParseResult.warnings.length}):</div>
+                {excelParseResult.warnings.map((w, i) => (
+                  <div key={i} className="text-[11px]">
+                    • {w}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {excelParseResult.entries.length > 0 && (
+              <div className="border border-slate-200 rounded-md bg-white overflow-x-auto max-h-72 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-100 text-slate-700 font-bold sticky top-0 border-b border-slate-200">
+                    <tr>
+                      <th className="px-2.5 py-2 text-center w-10">Baris</th>
+                      <th className="px-2.5 py-2">NISN</th>
+                      <th className="px-2.5 py-2">Nama Lengkap</th>
+                      <th className="px-2.5 py-2 text-center w-10">JK</th>
+                      <th className="px-2.5 py-2">Asal Sekolah</th>
+                      <th className="px-2.5 py-2 text-right">Nilai</th>
+                      <th className="px-2.5 py-2">Rombel</th>
+                      <th className="px-2.5 py-2">Status Impor</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {excelParseResult.entries.slice(0, 50).map((entry) => {
+                      const existingMatch = excelPreviewBreakdown.existingEntries.find(
+                        (e) => e.entry.rowNum === entry.rowNum
+                      );
+                      const rombelText = entry.student.classId
+                        ? classNameMap.get(entry.student.classId) || entry.student.classId
+                        : UNPLOTTED_CLASS_LABEL;
+
+                      return (
+                        <tr key={entry.rowNum} className="hover:bg-slate-50">
+                          <td className="px-2.5 py-1.5 text-center text-slate-500 tabular-nums">
+                            {entry.rowNum}
+                          </td>
+                          <td className="px-2.5 py-1.5 font-mono tabular-nums font-semibold text-slate-800">
+                            {entry.student.nisn}
+                          </td>
+                          <td className="px-2.5 py-1.5 font-bold text-slate-900">{entry.student.name}</td>
+                          <td className="px-2.5 py-1.5 text-center">{entry.student.gender}</td>
+                          <td className="px-2.5 py-1.5 text-slate-600">
+                            {entry.student.previousSchool || '-'}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono tabular-nums">
+                            {typeof entry.student.admissionScore === 'number'
+                              ? entry.student.admissionScore.toFixed(2)
+                              : '-'}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-slate-700">{rombelText}</td>
+                          <td className="px-2.5 py-1.5">
+                            {!existingMatch ? (
+                              <span className="font-semibold text-emerald-700">Baru · Siap Impor</span>
+                            ) : updateExistingOnImport && existingMatch.changesCount > 0 ? (
+                              <span className="font-semibold text-blue-700">
+                                Perbarui ({existingMatch.changesCount} kolom)
+                              </span>
+                            ) : (
+                              <span className="font-medium text-slate-500">
+                                Dilewati (sudah di {existingMatch.classLabel})
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {excelParseResult.entries.length > 50 && (
+                  <div className="px-3 py-1.5 text-[11px] text-slate-500 bg-slate-50 border-t border-slate-200">
+                    Menampilkan 50 dari {excelParseResult.entries.length} baris valid. Seluruh baris valid akan ikut diproses saat disimpan.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
       {/* ==================== BAGIAN 1: FORMULIR PENDAFTARAN SISWA BARU (SPMB 2027) ==================== */}
       <section className="bg-white rounded-xl border border-slate-200 p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">

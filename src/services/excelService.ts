@@ -26,7 +26,10 @@ import {
   resolveStudentEntryYear
 } from '../utils/studentAdmissionHelper';
 import {
+  formatGrade7ShortLabel,
   isStudentUnplotted,
+  resolveGrade7TargetClassrooms,
+  SPMB_DEFAULT_ENTRY_YEAR,
   UNPLOTTED_CLASS_LABEL
 } from '../utils/studentPlacementHelper';
 import {
@@ -1833,6 +1836,683 @@ export const parseSemesterMatrixExcelFile = async (
     reader.readAsBinaryString(file);
   });
 };
+
+// ============================================================================
+// 8. SPMB (PENERIMAAN SISWA BARU) EXCEL TEMPLATE, EXPORT & IMPORT
+// ============================================================================
+
+const SPMB_TEXT_COLUMN_KEYS = new Set([
+  'NISN',
+  'NIS',
+  'NIK',
+  'TANGGAL_LAHIR',
+  'TELP_RUMAH',
+  'NO_HP_ORANGTUA',
+  'NO_HP_WALI',
+  'TANGGAL_DITERIMA',
+  'ANGKATAN'
+]);
+
+const forceWorksheetTextColumns = (
+  worksheet: XLSX.WorkSheet,
+  headerKeys: string[],
+  textKeys: Set<string>
+) => {
+  const ref = worksheet['!ref'];
+  if (!ref) return;
+  const range = XLSX.utils.decode_range(ref);
+  const targetColIndices = new Set<number>();
+  headerKeys.forEach((key, cIdx) => {
+    if (textKeys.has(key)) targetColIndices.add(cIdx);
+  });
+  for (let r = range.s.r + 1; r <= range.e.r; r++) {
+    targetColIndices.forEach((c) => {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      const cell = worksheet[addr];
+      if (cell && cell.v !== undefined && cell.v !== null && String(cell.v) !== '') {
+        cell.t = 's';
+        cell.v = String(cell.v);
+        cell.z = '@';
+      }
+    });
+  }
+};
+
+export const exportSpmbStudentsToExcel = (
+  students: Student[],
+  classrooms: Classroom[],
+  entryYear: string = SPMB_DEFAULT_ENTRY_YEAR,
+  filename?: string
+) => {
+  const classObjMap = new Map(classrooms.map((c) => [c.id, c]));
+
+  const rows = students.map((s, idx) => {
+    const cls = classObjMap.get(s.classId);
+    const rombelLabel = isStudentUnplotted(s)
+      ? UNPLOTTED_CLASS_LABEL
+      : cls
+      ? formatGrade7ShortLabel(cls)
+      : s.classId;
+
+    return {
+      NO: idx + 1,
+      NISN: s.nisn || '',
+      NIS: s.nis || '',
+      NIK: s.nik || '',
+      NAMA_LENGKAP: s.name || '',
+      JK: s.gender || 'L',
+      TEMPAT_LAHIR: s.pob || '',
+      TANGGAL_LAHIR: formatDisplayDate(s.dob),
+      BB_KG: s.bodyWeight ?? '',
+      TB_CM: s.bodyHeight ?? '',
+      AGAMA: s.religion || 'Islam',
+      STATUS_KELUARGA: s.familyStatus || '',
+      ANAK_KE: s.childOrder ?? '',
+      ALAMAT_TINGGAL: s.address || '',
+      TELP_RUMAH: s.homePhone || '',
+      NAMA_AYAH: s.fatherName === '-' ? '' : s.fatherName || '',
+      PEKERJAAN_AYAH: s.fatherJob === '-' ? '' : s.fatherJob || '',
+      NAMA_IBU: s.motherName === '-' ? '' : s.motherName || '',
+      PEKERJAAN_IBU: s.motherJob === '-' ? '' : s.motherJob || '',
+      ALAMAT_ORANGTUA: s.parentAddress || '',
+      NO_HP_ORANGTUA: s.parentPhone === '-' ? '' : s.parentPhone || '',
+      NAMA_WALI: s.guardianName || '',
+      PEKERJAAN_WALI: s.guardianJob || '',
+      NO_HP_WALI: s.guardianPhone || '',
+      ALAMAT_WALI: s.guardianAddress || '',
+      ASAL_SEKOLAH: s.previousSchool || '',
+      NILAI_MASUK:
+        typeof s.admissionScore === 'number' && Number.isFinite(s.admissionScore) ? s.admissionScore : '',
+      TANGGAL_DITERIMA: s.acceptedDate || '',
+      ANGKATAN: s.entryYear || entryYear,
+      ROMBEL: rombelLabel,
+      KETERANGAN: s.notes || ''
+    };
+  });
+
+  const headers = [
+    'NO',
+    'NISN',
+    'NIS',
+    'NIK',
+    'NAMA_LENGKAP',
+    'JK',
+    'TEMPAT_LAHIR',
+    'TANGGAL_LAHIR',
+    'BB_KG',
+    'TB_CM',
+    'AGAMA',
+    'STATUS_KELUARGA',
+    'ANAK_KE',
+    'ALAMAT_TINGGAL',
+    'TELP_RUMAH',
+    'NAMA_AYAH',
+    'PEKERJAAN_AYAH',
+    'NAMA_IBU',
+    'PEKERJAAN_IBU',
+    'ALAMAT_ORANGTUA',
+    'NO_HP_ORANGTUA',
+    'NAMA_WALI',
+    'PEKERJAAN_WALI',
+    'NO_HP_WALI',
+    'ALAMAT_WALI',
+    'ASAL_SEKOLAH',
+    'NILAI_MASUK',
+    'TANGGAL_DITERIMA',
+    'ANGKATAN',
+    'ROMBEL',
+    'KETERANGAN'
+  ];
+
+  const worksheet = XLSX.utils.json_to_sheet(rows, { header: headers });
+  forceWorksheetTextColumns(worksheet, headers, SPMB_TEXT_COLUMN_KEYS);
+  worksheet['!cols'] = [
+    { wch: 5 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 19 },
+    { wch: 28 },
+    { wch: 5 },
+    { wch: 18 },
+    { wch: 14 },
+    { wch: 8 },
+    { wch: 8 },
+    { wch: 10 },
+    { wch: 16 },
+    { wch: 9 },
+    { wch: 32 },
+    { wch: 14 },
+    { wch: 22 },
+    { wch: 18 },
+    { wch: 22 },
+    { wch: 18 },
+    { wch: 28 },
+    { wch: 16 },
+    { wch: 20 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 26 },
+    { wch: 28 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 10 },
+    { wch: 14 },
+    { wch: 24 }
+  ];
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, `Data_SPMB_${entryYear}`);
+  XLSX.writeFile(
+    workbook,
+    filename || `Data_Pendaftar_SPMB_${entryYear}_SMPN1Rangsang.xlsx`
+  );
+};
+
+export const downloadSpmbImportTemplate = (
+  classrooms: Classroom[] = [],
+  entryYear: string = SPMB_DEFAULT_ENTRY_YEAR
+) => {
+  const targetRooms = resolveGrade7TargetClassrooms(classrooms);
+  const roomHint =
+    targetRooms.length > 0
+      ? targetRooms.map((c) => formatGrade7ShortLabel(c)).join(' / ')
+      : 'VII-1 / VII-2 / VII-3';
+
+  const headers = [
+    'NISN',
+    'NIS',
+    'NIK',
+    'NAMA_LENGKAP',
+    'JK',
+    'TEMPAT_LAHIR',
+    'TANGGAL_LAHIR',
+    'BB_KG',
+    'TB_CM',
+    'AGAMA',
+    'STATUS_KELUARGA',
+    'ANAK_KE',
+    'ALAMAT_TINGGAL',
+    'TELP_RUMAH',
+    'NAMA_AYAH',
+    'PEKERJAAN_AYAH',
+    'NAMA_IBU',
+    'PEKERJAAN_IBU',
+    'ALAMAT_ORANGTUA',
+    'NO_HP_ORANGTUA',
+    'NAMA_WALI',
+    'PEKERJAAN_WALI',
+    'NO_HP_WALI',
+    'ALAMAT_WALI',
+    'ASAL_SEKOLAH',
+    'NILAI_MASUK',
+    'TANGGAL_DITERIMA',
+    'ANGKATAN',
+    'ROMBEL',
+    'KETERANGAN'
+  ];
+
+  const sampleRows = [
+    {
+      NISN: '0145678901',
+      NIS: '27001',
+      NIK: '1410011507140001',
+      NAMA_LENGKAP: 'AHMAD FAUZI',
+      JK: 'L',
+      TEMPAT_LAHIR: 'Tanjung Samak',
+      TANGGAL_LAHIR: '15-07-2014',
+      BB_KG: '40',
+      TB_CM: '146',
+      AGAMA: 'Islam',
+      STATUS_KELUARGA: 'Anak Kandung',
+      ANAK_KE: '1',
+      ALAMAT_TINGGAL: 'Jl. Pelabuhan RT 01 RW 02, Tanjung Samak',
+      TELP_RUMAH: '',
+      NAMA_AYAH: 'Baharudin',
+      PEKERJAAN_AYAH: 'Nelayan',
+      NAMA_IBU: 'Siti Rahmah',
+      PEKERJAAN_IBU: 'Ibu Rumah Tangga',
+      ALAMAT_ORANGTUA: 'Jl. Pelabuhan RT 01 RW 02, Tanjung Samak',
+      NO_HP_ORANGTUA: '081277001122',
+      NAMA_WALI: '',
+      PEKERJAAN_WALI: '',
+      NO_HP_WALI: '',
+      ALAMAT_WALI: '',
+      ASAL_SEKOLAH: 'SD Negeri 01 Tanjung Samak',
+      NILAI_MASUK: 86.5,
+      TANGGAL_DITERIMA: `12 Juli ${entryYear}`,
+      ANGKATAN: entryYear,
+      ROMBEL: UNPLOTTED_CLASS_LABEL,
+      KETERANGAN: 'Jalur Zonasi'
+    },
+    {
+      NISN: '0145678902',
+      NIS: '27002',
+      NIK: '1410015208140002',
+      NAMA_LENGKAP: 'SITI AISYAH',
+      JK: 'P',
+      TEMPAT_LAHIR: 'Tanjung Samak',
+      TANGGAL_LAHIR: '12-08-2014',
+      BB_KG: '38',
+      TB_CM: '144',
+      AGAMA: 'Islam',
+      STATUS_KELUARGA: 'Anak Kandung',
+      ANAK_KE: '2',
+      ALAMAT_TINGGAL: 'Jl. Merdeka, Kec. Rangsang',
+      TELP_RUMAH: '',
+      NAMA_AYAH: 'Zulkifli',
+      PEKERJAAN_AYAH: 'Wiraswasta',
+      NAMA_IBU: 'Aminah',
+      PEKERJAAN_IBU: 'Pedagang',
+      ALAMAT_ORANGTUA: 'Jl. Merdeka, Kec. Rangsang',
+      NO_HP_ORANGTUA: '081377003344',
+      NAMA_WALI: '',
+      PEKERJAAN_WALI: '',
+      NO_HP_WALI: '',
+      ALAMAT_WALI: '',
+      ASAL_SEKOLAH: 'MI Muhammadiyah Rangsang',
+      NILAI_MASUK: 89.25,
+      TANGGAL_DITERIMA: `12 Juli ${entryYear}`,
+      ANGKATAN: entryYear,
+      ROMBEL: UNPLOTTED_CLASS_LABEL,
+      KETERANGAN: 'Jalur Prestasi'
+    }
+  ];
+
+  const wsTemplate = XLSX.utils.json_to_sheet(sampleRows, { header: headers });
+  forceWorksheetTextColumns(wsTemplate, headers, SPMB_TEXT_COLUMN_KEYS);
+  wsTemplate['!cols'] = [
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 19 },
+    { wch: 28 },
+    { wch: 5 },
+    { wch: 18 },
+    { wch: 14 },
+    { wch: 8 },
+    { wch: 8 },
+    { wch: 10 },
+    { wch: 16 },
+    { wch: 9 },
+    { wch: 32 },
+    { wch: 14 },
+    { wch: 22 },
+    { wch: 18 },
+    { wch: 22 },
+    { wch: 18 },
+    { wch: 28 },
+    { wch: 16 },
+    { wch: 20 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 26 },
+    { wch: 28 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 10 },
+    { wch: 14 },
+    { wch: 24 }
+  ];
+
+  const guideAoa: any[][] = [
+    [`PETUNJUK PENGISIAN TEMPLATE EXCEL PENDAFTAR SPMB ${entryYear}`],
+    [],
+    ['KOLOM', 'WAJIB?', 'FORMAT / CONTOH & PENJELASAN'],
+    ['NISN', 'Wajib', '10 digit angka (contoh: 0145678901). Format sel sudah Text agar angka 0 di depan tidak hilang.'],
+    ['NIS', 'Opsional', 'NIS lokal sekolah. Jika dikosongkan, otomatis diisi 5 digit terakhir NISN.'],
+    ['NIK', 'Opsional', '16 digit angka sesuai KK/Akta. Pastikan format sel tetap Text (jangan sampai berubah menjadi E+15).'],
+    ['NAMA_LENGKAP', 'Wajib', 'Nama lengkap calon siswa (otomatis disimpan huruf kapital sesuai Buku Induk).'],
+    ['JK', 'Wajib', 'Isi L (Laki-laki) atau P (Perempuan). Default jika kosong: L.'],
+    ['TANGGAL_LAHIR', 'Disarankan', 'Format DD-MM-YYYY (contoh: 15-07-2014).'],
+    ['AGAMA', 'Opsional', 'Islam / Kristen / Katolik / Hindu / Buddha / Konghucu (default: Islam).'],
+    ['ASAL_SEKOLAH', 'Disarankan', 'Nama SD / MI asal (contoh: SD Negeri 01 Tanjung Samak).'],
+    ['NILAI_MASUK', 'Opsional', 'Angka nilai seleksi/zonasi (0-100, contoh: 86.5). Dipakai bila membagi kelas berdasarkan nilai.'],
+    ['ANGKATAN', 'Opsional', `Tahun masuk siswa baru (default otomatis: ${entryYear}).`],
+    ['ROMBEL', 'Opsional', `Kosongkan atau isi "${UNPLOTTED_CLASS_LABEL}" agar bisa dibagi rata otomatis di aplikasi, atau isi langsung: ${roomHint}.`]
+  ];
+  const wsGuide = XLSX.utils.aoa_to_sheet(guideAoa);
+  wsGuide['!cols'] = [{ wch: 20 }, { wch: 12 }, { wch: 82 }];
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, wsTemplate, `Template_SPMB_${entryYear}`);
+  XLSX.utils.book_append_sheet(workbook, wsGuide, 'Petunjuk_Pengisian');
+  XLSX.writeFile(workbook, `Template_SPMB_${entryYear}_SMPN1Rangsang.xlsx`);
+};
+
+export interface ParsedSpmbStudentEntry {
+  rowNum: number;
+  student: Student;
+  updatePatch: Partial<Student>;
+}
+
+export interface ParseSpmbResult {
+  entries: ParsedSpmbStudentEntry[];
+  errors: string[];
+  warnings: string[];
+  totalRows: number;
+}
+
+const normalizeExcelRowKeys = (rawRow: Record<string, any>): Record<string, any> => {
+  const normalized: Record<string, any> = {};
+  Object.entries(rawRow || {}).forEach(([k, v]) => {
+    const cleanKey = String(k || '').trim();
+    if (!cleanKey) return;
+    normalized[cleanKey] = v;
+    const upperUnderscore = cleanKey.toUpperCase().replace(/\s+/g, '_');
+    if (!(upperUnderscore in normalized)) {
+      normalized[upperUnderscore] = v;
+    }
+  });
+  return normalized;
+};
+
+const VALID_RELIGIONS: Student['religion'][] = [
+  'Islam',
+  'Kristen',
+  'Katolik',
+  'Hindu',
+  'Buddha',
+  'Konghucu'
+];
+
+const normalizeReligionValue = (raw: string): { value: Student['religion']; valid: boolean } => {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return { value: 'Islam', valid: true };
+  const exact = VALID_RELIGIONS.find((r) => r.toLowerCase() === clean);
+  if (exact) return { value: exact, valid: true };
+  if (clean.includes('kristen') || clean.includes('protestan')) return { value: 'Kristen', valid: true };
+  if (clean.includes('katolik')) return { value: 'Katolik', valid: true };
+  if (clean.includes('budha') || clean.includes('buddha')) return { value: 'Buddha', valid: true };
+  if (clean.includes('konghu')) return { value: 'Konghucu', valid: true };
+  if (clean.includes('hindu')) return { value: 'Hindu', valid: true };
+  if (clean.includes('islam')) return { value: 'Islam', valid: true };
+  return { value: 'Islam', valid: false };
+};
+
+export const parseSpmbStudentRows = (
+  rawRows: Record<string, any>[],
+  classrooms: Classroom[],
+  defaultEntryYear: string = SPMB_DEFAULT_ENTRY_YEAR
+): ParseSpmbResult => {
+  const classNameToIdMap = new Map<string, string>();
+  classrooms.forEach((c) => {
+    const lowerName = c.name.toLowerCase().trim();
+    classNameToIdMap.set(lowerName, c.id);
+    classNameToIdMap.set(c.id.toLowerCase().trim(), c.id);
+
+    const shortNoPrefix = lowerName.replace('kelas', '').trim();
+    if (shortNoPrefix) {
+      classNameToIdMap.set(shortNoPrefix, c.id);
+      classNameToIdMap.set(shortNoPrefix.replace('.', '-'), c.id);
+      classNameToIdMap.set(shortNoPrefix.replace('-', '.'), c.id);
+    }
+
+    const gradeShort = formatGrade7ShortLabel(c).toLowerCase().trim();
+    if (gradeShort) {
+      classNameToIdMap.set(gradeShort, c.id);
+      classNameToIdMap.set(gradeShort.replace('-', '.'), c.id);
+    }
+
+    const sectionPart = lowerName.split(/[.\-]/).pop()?.trim();
+    if (sectionPart) {
+      classNameToIdMap.set(`${c.gradeLevel}.${sectionPart}`, c.id);
+      classNameToIdMap.set(`${c.gradeLevel}-${sectionPart}`, c.id);
+    }
+  });
+
+  const entries: ParsedSpmbStudentEntry[] = [];
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const seenNisnInFile = new Map<string, { name: string; rowNum: number }>();
+  let totalRows = 0;
+
+  rawRows.forEach((rawRow, idx) => {
+    const row = normalizeExcelRowKeys(rawRow);
+    const hasAnyValue = Object.entries(row).some(([k, v]) => {
+      if (k.toUpperCase() === 'NO') return false;
+      return v !== undefined && v !== null && String(v).trim() !== '';
+    });
+    if (!hasAnyValue) return;
+
+    totalRows += 1;
+    const rowNum = idx + 2; // header at row 1
+    const nisn = pickRowText(row, ['NISN', 'nisn']).replace(/^'+/, '').replace(/\s+/g, '');
+    const rawName = pickRowText(row, ['NAMA_LENGKAP', 'NAMA_SISWA', 'NAMA', 'nama', 'Nama']);
+
+    if (!rawName) {
+      errors.push(`Baris ${rowNum}: Nama lengkap calon siswa kosong.`);
+      return;
+    }
+
+    const upperName = rawName.toUpperCase();
+    const rowLabel = upperName;
+
+    if (!nisn || !/^\d{8,12}$/.test(nisn)) {
+      errors.push(`Baris ${rowNum} (${rowLabel}): Format NISN "${nisn}" tidak valid (harus 10 digit angka).`);
+      return;
+    }
+
+    if (nisn.length !== 10) {
+      warnings.push(`Baris ${rowNum} (${rowLabel}): Panjang NISN "${nisn}" bukan 10 digit (${nisn.length} digit).`);
+    }
+
+    const dupInFile = seenNisnInFile.get(nisn);
+    if (dupInFile) {
+      errors.push(
+        `Baris ${rowNum} (${rowLabel}): NISN ganda "${nisn}" di dalam file Excel (sama dengan baris ${dupInFile.rowNum} - ${dupInFile.name}).`
+      );
+      return;
+    }
+    seenNisnInFile.set(nisn, { name: rowLabel, rowNum });
+
+    const rawNik = pickRowRaw(row, ['NIK', 'nik', 'NO_NIK']);
+    const nikResult = normalizeNikInput(rawNik);
+    if (nikResult.warning) {
+      warnings.push(`Baris ${rowNum} (${rowLabel}): ${nikResult.warning}`);
+    }
+
+    const rawDobInput =
+      row.TANGGAL_LAHIR ??
+      row.tanggal_lahir ??
+      row['Tanggal Lahir'] ??
+      row.TGL_LAHIR ??
+      row.tgl_lahir;
+    const normalizedDob = normalizeDateToIso(rawDobInput);
+    const rawDobText = rawDobInput !== undefined && rawDobInput !== null ? String(rawDobInput).trim() : '';
+
+    if (!normalizedDob) {
+      warnings.push(
+        rawDobText
+          ? `Baris ${rowNum} (${rowLabel}): Tanggal lahir "${rawDobText}" tidak sesuai format DD-MM-YYYY.`
+          : `Baris ${rowNum} (${rowLabel}): Tanggal lahir belum diisi (format DD-MM-YYYY).`
+      );
+    }
+
+    const rawJk = pickRowText(row, ['JK', 'jk', 'JENIS_KELAMIN', 'Jenis Kelamin']).toUpperCase();
+    const gender: 'L' | 'P' = rawJk.startsWith('P') ? 'P' : 'L';
+
+    const rawReligion = pickRowText(row, ['AGAMA', 'agama', 'Agama']);
+    const relRes = normalizeReligionValue(rawReligion);
+    if (rawReligion && !relRes.valid) {
+      warnings.push(`Baris ${rowNum} (${rowLabel}): Agama "${rawReligion}" tidak dikenal, diset default ke Islam.`);
+    }
+
+    const rawClassInput = pickRowText(row, ['ROMBEL', 'KELAS', 'rombel', 'kelas', 'PENEMPATAN_ROMBEL']);
+    const lowerClass = rawClassInput.toLowerCase().trim();
+    let matchedClassId = '';
+    if (
+      lowerClass &&
+      lowerClass !== 'belum diplot' &&
+      lowerClass !== 'belum-diplot' &&
+      lowerClass !== 'unassigned' &&
+      lowerClass !== '-'
+    ) {
+      const foundId =
+        classNameToIdMap.get(lowerClass) ||
+        classNameToIdMap.get(lowerClass.replace('kelas', '').trim());
+      if (foundId) {
+        matchedClassId = foundId;
+      } else {
+        warnings.push(
+          `Baris ${rowNum} (${rowLabel}): Rombel "${rawClassInput}" tidak dikenali, diset ke ${UNPLOTTED_CLASS_LABEL}.`
+        );
+      }
+    }
+
+    const rawAdmissionScore = pickRowText(row, ['NILAI_MASUK', 'nilai_masuk', 'NILAI_SELEKSI', 'SKOR_SPMB']);
+    let admissionScore: number | undefined;
+    if (rawAdmissionScore) {
+      const parsedScore = parseFloat(rawAdmissionScore.replace(',', '.'));
+      if (Number.isFinite(parsedScore)) {
+        admissionScore = parsedScore;
+      } else {
+        warnings.push(
+          `Baris ${rowNum} (${rowLabel}): Nilai masuk "${rawAdmissionScore}" bukan angka valid dan dilewati.`
+        );
+      }
+    }
+
+    const rawNis = pickRowText(row, ['NIS', 'nis']).replace(/^'+/, '');
+    const rawPob = pickRowText(row, ['TEMPAT_LAHIR', 'tempat_lahir', 'Tempat Lahir']);
+    const rawBodyWeight = pickRowText(row, ['BB_KG', 'BB', 'BERAT_BADAN', 'berat_badan']);
+    const rawBodyHeight = pickRowText(row, ['TB_CM', 'TB', 'TINGGI_BADAN', 'tinggi_badan']);
+    const rawFamilyStatus = pickRowText(row, ['STATUS_KELUARGA', 'STATUS_DLM_KELUARGA', 'status_keluarga']);
+    const rawChildOrder = pickRowText(row, ['ANAK_KE', 'anak_ke', 'Anak Ke-']);
+    const rawAddress = pickRowText(row, ['ALAMAT_TINGGAL', 'ALAMAT', 'alamat', 'Alamat']);
+    const rawHomePhone = pickRowText(row, ['TELP_RUMAH', 'NO_TELP_RUMAH', 'telp_rumah']).replace(/^'+/, '');
+    const rawFatherName = pickRowText(row, ['NAMA_AYAH', 'ayah', 'Nama Ayah']);
+    const rawFatherJob = pickRowText(row, ['PEKERJAAN_AYAH', 'pekerjaan_ayah', 'Pekerjaan Ayah']);
+    const rawMotherName = pickRowText(row, ['NAMA_IBU', 'ibu', 'Nama Ibu']);
+    const rawMotherJob = pickRowText(row, ['PEKERJAAN_IBU', 'pekerjaan_ibu', 'Pekerjaan Ibu']);
+    const rawParentAddress = pickRowText(row, ['ALAMAT_ORANGTUA', 'alamat_orangtua']);
+    const rawParentPhone = pickRowText(row, ['NO_HP_ORANGTUA', 'NO_HP', 'no_hp', 'No HP']).replace(/^'+/, '');
+    const rawGuardianName = pickRowText(row, ['NAMA_WALI', 'nama_wali', 'Nama Wali']);
+    const rawGuardianJob = pickRowText(row, ['PEKERJAAN_WALI', 'pekerjaan_wali', 'Pekerjaan Wali']);
+    const rawGuardianPhone = pickRowText(row, ['NO_HP_WALI', 'no_hp_wali', 'No HP Wali']).replace(/^'+/, '');
+    const rawGuardianAddress = pickRowText(row, ['ALAMAT_WALI', 'alamat_wali', 'Alamat Wali']);
+    const rawPreviousSchool = pickRowText(row, ['ASAL_SEKOLAH', 'SEKOLAH_ASAL', 'asal_sekolah', 'Asal Sekolah']);
+    const rawAcceptedDate = pickRowText(row, ['TANGGAL_DITERIMA', 'TGL_DITERIMA', 'TANGGAL_MASUK', 'Tanggal Diterima']);
+    const rawEntryYear = pickRowText(row, ['ANGKATAN', 'TAHUN_MASUK', 'angkatan']).replace(/^'+/, '');
+    const rawNotes = pickRowText(row, ['KETERANGAN', 'CATATAN', 'keterangan']);
+
+    const student: Student = {
+      id: `std-spmb-${Date.now()}-${idx}`,
+      nisn,
+      nis: rawNis || nisn.slice(-5),
+      nik: nikResult.value,
+      name: upperName,
+      gender,
+      pob: rawPob || 'Tanjung Samak',
+      dob: normalizedDob || rawDobText || '',
+      religion: relRes.value,
+      bodyWeight: rawBodyWeight,
+      bodyHeight: rawBodyHeight,
+      familyStatus: rawFamilyStatus || 'Anak Kandung',
+      childOrder: rawChildOrder,
+      homePhone: rawHomePhone,
+      address: rawAddress || 'Kec. Rangsang, Kab. Kepulauan Meranti',
+      fatherName: rawFatherName || '-',
+      fatherJob: rawFatherJob || '-',
+      motherName: rawMotherName || '-',
+      motherJob: rawMotherJob || '-',
+      parentPhone: rawParentPhone || '-',
+      parentAddress: rawParentAddress,
+      guardianName: rawGuardianName,
+      guardianJob: rawGuardianJob,
+      guardianPhone: rawGuardianPhone,
+      guardianAddress: rawGuardianAddress,
+      previousSchool: rawPreviousSchool,
+      acceptedClass: 'VII',
+      acceptedDate: rawAcceptedDate,
+      entryYear: rawEntryYear || defaultEntryYear,
+      gradeLevel: 'VII',
+      admissionScore,
+      diplomaNumber: DEFAULT_DIPLOMA_NUMBER,
+      notes: rawNotes,
+      classId: matchedClassId,
+      status: 'Aktif'
+    };
+
+    // Only include explicitly provided non-empty fields in updatePatch so existing data is never overwritten by defaults
+    const updatePatch: Partial<Student> = {
+      nisn,
+      name: upperName
+    };
+    if (rawNis) updatePatch.nis = rawNis;
+    if (nikResult.value) updatePatch.nik = nikResult.value;
+    if (rawJk) updatePatch.gender = gender;
+    if (rawPob) updatePatch.pob = rawPob;
+    if (normalizedDob) updatePatch.dob = normalizedDob;
+    if (rawReligion && relRes.valid) updatePatch.religion = relRes.value;
+    if (rawBodyWeight) updatePatch.bodyWeight = rawBodyWeight;
+    if (rawBodyHeight) updatePatch.bodyHeight = rawBodyHeight;
+    if (rawFamilyStatus) updatePatch.familyStatus = rawFamilyStatus;
+    if (rawChildOrder) updatePatch.childOrder = rawChildOrder;
+    if (rawHomePhone) updatePatch.homePhone = rawHomePhone;
+    if (rawAddress) updatePatch.address = rawAddress;
+    if (rawFatherName && rawFatherName !== '-') updatePatch.fatherName = rawFatherName;
+    if (rawFatherJob && rawFatherJob !== '-') updatePatch.fatherJob = rawFatherJob;
+    if (rawMotherName && rawMotherName !== '-') updatePatch.motherName = rawMotherName;
+    if (rawMotherJob && rawMotherJob !== '-') updatePatch.motherJob = rawMotherJob;
+    if (rawParentPhone && rawParentPhone !== '-') updatePatch.parentPhone = rawParentPhone;
+    if (rawParentAddress && rawParentAddress !== '-') updatePatch.parentAddress = rawParentAddress;
+    if (rawGuardianName && rawGuardianName !== '-') updatePatch.guardianName = rawGuardianName;
+    if (rawGuardianJob && rawGuardianJob !== '-') updatePatch.guardianJob = rawGuardianJob;
+    if (rawGuardianPhone && rawGuardianPhone !== '-') updatePatch.guardianPhone = rawGuardianPhone;
+    if (rawGuardianAddress && rawGuardianAddress !== '-') updatePatch.guardianAddress = rawGuardianAddress;
+    if (rawPreviousSchool && rawPreviousSchool !== '-') updatePatch.previousSchool = rawPreviousSchool;
+    if (rawAcceptedDate && rawAcceptedDate !== '-') updatePatch.acceptedDate = rawAcceptedDate;
+    if (rawEntryYear) updatePatch.entryYear = rawEntryYear;
+    if (admissionScore !== undefined) updatePatch.admissionScore = admissionScore;
+    if (rawNotes && rawNotes !== '-') updatePatch.notes = rawNotes;
+    if (matchedClassId) updatePatch.classId = matchedClassId;
+
+    entries.push({ rowNum, student, updatePatch });
+  });
+
+  return {
+    entries,
+    errors,
+    warnings,
+    totalRows
+  };
+};
+
+export const parseSpmbStudentExcelFile = async (
+  file: File,
+  classrooms: Classroom[],
+  defaultEntryYear: string = SPMB_DEFAULT_ENTRY_YEAR
+): Promise<ParseSpmbResult> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const buffer = e.target?.result;
+        const workbook = XLSX.read(buffer, { type: 'binary' });
+        if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+          reject(new Error('File Excel kosong atau tidak memiliki sheet yang valid.'));
+          return;
+        }
+        const preferredSheetName =
+          workbook.SheetNames.find(
+            (name) =>
+              name.toLowerCase().startsWith('template_spmb') ||
+              name.toLowerCase().startsWith('data_spmb')
+          ) ||
+          workbook.SheetNames.find((name) => name.toLowerCase() !== 'petunjuk_pengisian') ||
+          workbook.SheetNames[0];
+
+        const sheet = workbook.Sheets[preferredSheetName];
+        const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(sheet);
+        resolve(parseSpmbStudentRows(rows, classrooms, defaultEntryYear));
+      } catch (err: any) {
+        reject(new Error(`Gagal membaca file Excel SPMB: ${err?.message || err}`));
+      }
+    };
+    reader.onerror = () => reject(new Error('Gagal membuka file Excel.'));
+    reader.readAsBinaryString(file);
+  });
+};
+
 
 
 

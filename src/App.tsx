@@ -2433,6 +2433,7 @@ export default function App() {
         .then((res) => {
           if (res.success) {
             clearPendingMasterCollection('students');
+            bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
           }
         })
         .catch(() => {});
@@ -6020,6 +6021,8 @@ export default function App() {
               onSaveMutations={handleSaveMutations}
               onAddStudent={handleSaveStudent}
               onUpdateStudent={handleSaveStudent}
+              onImportStudents={handleImportStudents}
+              onUpdateExistingStudents={handleBatchUpdateStudents}
               onBatchGraduation={handleBatchGraduation}
               onLockGraduationSnapshot={handleLockGraduationSnapshot}
               onUnlockGraduationSnapshot={handleUnlockGraduationSnapshot}
