@@ -230,7 +230,9 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
     const res = await fetchFromFirestoreDetailed(false, {
       appState: conn.appState,
       hasLocalMasterData: hasLocalMaster,
-      hasLocalOperationalData: hasLocalOperational
+      hasLocalOperationalData: hasLocalOperational,
+      activeAcademicYear: db?.schoolProfile?.activeAcademicYear,
+      activeSemester: db?.schoolProfile?.activeSemester
     });
     setIsSyncing(false);
 

@@ -1029,7 +1029,6 @@ export default function App() {
           }
         }
 
-        let shouldRefreshNonRealtimeClearedCollections = false;
         if (payload.assessmentPolicy) {
           const normalizedPolicy = normalizeAssessmentPolicy(payload.assessmentPolicy);
           if (incomingClearedAt) {
@@ -1037,9 +1036,38 @@ export default function App() {
               localStorage.setItem('erapor_scores_cleared_at_seen_v1', String(incomingClearedAt));
             } catch {}
           }
-          if (isNewClearEvent) {
+          if (isNewClearEvent && incomingClearedAt) {
             setScoresClearedLocally(true);
-            shouldRefreshNonRealtimeClearedCollections = true;
+            // Prune pre-clear operational records locally in-memory (0 Cloud reads)
+            // instead of triggering a full 22K-read scan across all collections/years.
+            const clearTargetKeys: (keyof AppDatabase)[] = [
+              'scores',
+              'formativeAssessments',
+              'summativeAssessments',
+              'dailyAssessments',
+              'learningChapters',
+              'summativePlans',
+              'attendance',
+              'homeroomNotes',
+              'studentExtracurriculars',
+              'kokurikulerGroups',
+              'kokurikulerActivities',
+              'kokurikulerScores',
+              'kokurikulerDescriptions'
+            ];
+            clearTargetKeys.forEach((k) => {
+              const cur = (updated[k] as any[]) || [];
+              if (cur.length > 0) {
+                const pruned = mergePreservingLocalRecords(cur, [], {
+                  keyFn: k === 'scores' ? scoreKey : undefined,
+                  scoresClearedAt: incomingClearedAt
+                });
+                if (pruned.length !== cur.length) {
+                  (updated as any)[k] = pruned;
+                  changed = true;
+                }
+              }
+            });
           }
           const localTs = prev.assessmentPolicy?.updatedAt ? new Date(prev.assessmentPolicy.updatedAt).getTime() : 0;
           const remoteTs = normalizedPolicy.updatedAt ? new Date(normalizedPolicy.updatedAt).getTime() : 0;
@@ -1049,26 +1077,6 @@ export default function App() {
             updated.assessmentPolicy = normalizedPolicy;
             changed = true;
           }
-        }
-
-        if (shouldRefreshNonRealtimeClearedCollections) {
-          setTimeout(() => {
-            fetchFromFirestoreDetailed(false, {
-              hasLocalMasterData: true,
-              hasLocalOperationalData: false
-            })
-              .then((res) => {
-                if (res.status === 'success' && res.data) {
-                  setDb((curr) => {
-                    const refreshed = mergeRemoteDatabaseSafely(curr, res.data!);
-                    dbRef.current = refreshed;
-                    saveDatabase(refreshed);
-                    return refreshed;
-                  });
-                }
-              })
-              .catch(() => {});
-          }, 250);
         }
 
         if (changed) {
@@ -1441,6 +1449,19 @@ export default function App() {
 
     const handleOnlineRecovery = () => {
       if (!isMounted) return;
+      if (!isAutoBootCloudSyncEnabled()) {
+        reconnectToCloud()
+          .then(async () => {
+            if (hasPendingLocalSyncChanges() && !isQuotaExhaustedNow()) {
+              await flushPendingLocalChangesDirect(dbRef.current, currentUser || undefined).catch(() => {});
+            }
+            if (!isReadQuotaExhaustedNow()) {
+              startRealtimeSync();
+            }
+          })
+          .catch(() => {});
+        return;
+      }
       handleReconnect().catch(() => {});
     };
     window.addEventListener('online', handleOnlineRecovery);
@@ -2030,20 +2051,25 @@ export default function App() {
 
       // 2. Pull only incremental/updated Cloud records using local cache + cursor (never force full 34-collection scan)
       const currentSnapshot = dbRef.current;
+      let hasSeenMasterSync = false;
+      let hasSeenOperationalSync = false;
+      try {
+        hasSeenMasterSync = Boolean(
+          localStorage.getItem('erapor_master_synced_at_ms_v1') ||
+            localStorage.getItem('erapor_master_version_seen_v1')
+        );
+        hasSeenOperationalSync = Boolean(
+          localStorage.getItem('erapor_operational_synced_at_ms_v1') ||
+            localStorage.getItem('erapor_operational_version_seen_v1')
+        );
+      } catch {}
       const hasLocalMasterData =
         currentSnapshot.students.length > 0 &&
         currentSnapshot.teachers.length > 0 &&
         currentSnapshot.classrooms.length > 0 &&
         currentSnapshot.subjects.length > 0 &&
         currentSnapshot.users.length > 0 &&
-        (currentSnapshot.teachingAssignments?.length || 0) > 0;
-      let hasSeenOperationalSync = false;
-      try {
-        hasSeenOperationalSync = Boolean(
-          localStorage.getItem('erapor_operational_synced_at_ms_v1') ||
-            localStorage.getItem('erapor_operational_version_seen_v1')
-        );
-      } catch {}
+        ((currentSnapshot.teachingAssignments?.length || 0) > 0 || hasSeenMasterSync);
       const hasLocalOperationalData =
         isScoresClearedLocally() ||
         hasSeenOperationalSync ||
