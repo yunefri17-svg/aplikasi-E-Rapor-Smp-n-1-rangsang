@@ -50,6 +50,7 @@ import {
   resolveStudentAcceptedDate
 } from '../utils/studentAdmissionHelper';
 import { resolveRaporCompetenceDisplay } from '../utils/tpAnalysisAndDescription';
+import { formatKokurikulerDescriptionForRapor } from '../utils/kokurikulerHelper';
 import { resolveStudentExtracurricularRows } from '../utils/extracurricularReportHelper';
 import {
   getReportSubjectsForStudent,
@@ -991,19 +992,19 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
         {/* HALAMAN 4+: ISI RAPOR NILAI HASIL BELAJAR */}
         {/* ========================================================= */}
         {(activePreviewPage === 'grades' || activePreviewPage === 'all') && (
-          <div className="w-full max-w-4xl bg-white text-slate-900 border border-slate-300 shadow-lg rounded-2xl p-8 sm:p-12 print:p-0 print:border-none print:shadow-none space-y-6 text-xs relative">
+          <div className="rapor-print-sheet w-full max-w-4xl bg-white text-slate-900 border border-slate-300 shadow-lg rounded-2xl p-8 sm:p-10 print:p-0 print:border-none print:shadow-none space-y-4 print:space-y-2.5 text-xs relative">
             {/* JUDUL RAPOR (Standar Kurikulum Merdeka - Tanpa Kop Surat di Halaman Nilai) */}
-            <div className="text-center space-y-1 pt-2 pb-1">
-              <h1 className="text-sm sm:text-base font-black tracking-wide uppercase text-slate-900">
+            <div className="text-center space-y-0.5 pt-1 pb-0.5 print:pt-0">
+              <h1 className="text-sm sm:text-base font-black tracking-wide uppercase text-slate-900 print:text-[11pt]">
                 LAPORAN HASIL BELAJAR PESERTA DIDIK (RAPOR)
               </h1>
-              <p className="text-xs font-semibold text-slate-700">
+              <p className="text-xs font-semibold text-slate-700 print:text-[8.5pt]">
                 KURIKULUM MERDEKA &bull; TAHUN PELAJARAN {academicYear}
               </p>
             </div>
 
             {/* IDENTITAS SISWA GRID DENGAN NAMA ORANG TUA */}
-            <table className="w-full text-xs border border-slate-300 rounded-lg bg-slate-50/50 mb-4">
+            <table className="w-full text-xs border-collapse border border-slate-300 bg-slate-50/50 mb-2 print:mb-1 print:text-[8.5pt]">
               <tbody>
                 <tr>
                   <td className="py-1.5 px-3 text-slate-600 w-36">Nama Peserta Didik</td>
@@ -1041,17 +1042,17 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
             </table>
 
             {/* TABEL NILAI AKADEMIK & CAPAIAN KOMPETENSI */}
-            <div className="space-y-2">
-              <h3 className="font-bold text-xs uppercase text-slate-900 tracking-wider">
+            <div className="space-y-1.5 print:space-y-1">
+              <h3 className="font-bold text-xs uppercase text-slate-900 tracking-wider print:text-[9pt]">
                 A. Nilai Hasil Belajar & Capaian Kompetensi
               </h3>
-              <table className="w-full text-xs text-left border-collapse border border-slate-400">
+              <table className="rapor-grades-table w-full text-xs text-left border-collapse border border-slate-400">
                 <thead>
                   <tr className="bg-slate-100 text-slate-900 font-bold border-b border-slate-400 text-center">
-                    <th className="px-2 py-2 border-r border-slate-400 w-10">No</th>
-                    <th className="px-3 py-2 border-r border-slate-400 text-left">Mata Pelajaran</th>
-                    <th className="px-2 py-2 border-r border-slate-400 w-16">Nilai Akhir</th>
-                    <th className="px-3 py-2 text-left">Capaian Kompetensi Pembelajaran</th>
+                    <th className="px-2 py-1.5 border-r border-slate-400 w-9">No</th>
+                    <th className="px-2.5 py-1.5 border-r border-slate-400 text-left w-44">Mata Pelajaran</th>
+                    <th className="px-1.5 py-1.5 border-r border-slate-400 w-14">Nilai Akhir</th>
+                    <th className="px-2.5 py-1.5 text-left">Capaian Kompetensi Pembelajaran</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-300">
@@ -1062,20 +1063,26 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
                       ? (sc?.manualFinalScore ?? sc?.finalScore)
                       : undefined;
                     const finalVal = isElectiveEmpty ? '' : rawScoreVal !== undefined ? rawScoreVal : '-';
-                    const display = isElectiveEmpty ? null : resolveRaporCompetenceDisplay(sc);
+                    const display = isElectiveEmpty
+                      ? null
+                      : resolveRaporCompetenceDisplay(sc, {
+                          studentName: currentStudent?.name,
+                          semester,
+                          compactLongText: true
+                        });
 
                     return (
-                      <tr key={sub.id} className="align-top">
-                        <td className="px-2 py-2 text-center font-medium border-r border-slate-300">
+                      <tr key={sub.id} className="align-top break-inside-avoid">
+                        <td className="px-1.5 py-1 text-center font-medium border-r border-slate-300">
                           {idx + 1}
                         </td>
-                        <td className="px-3 py-2 font-bold text-slate-900 border-r border-slate-300">
+                        <td className="px-2 py-1 font-bold text-slate-900 border-r border-slate-300 leading-snug">
                           {sub.name}
                         </td>
-                        <td className="px-2 py-2 text-center font-black text-sm border-r border-slate-300">
+                        <td className="px-1.5 py-1 text-center font-black text-sm print:text-[9.5pt] border-r border-slate-300">
                           {finalVal}
                         </td>
-                        <td className="px-3 py-2 text-slate-800 leading-relaxed text-[11px] space-y-1">
+                        <td className="rapor-desc-cell px-2 py-1 text-slate-800 leading-[1.32] text-[11px] space-y-0.5">
                           {isElectiveEmpty || !display ? null : display.isMissingScore ? (
                             <span className="text-slate-400 italic">{display.text}</span>
                           ) : display.isIncompleteDescription ? (
@@ -1090,15 +1097,12 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
                 </tbody>
               </table>
             </div>
-            {/* PAGE BREAK UNTUK HALAMAN 2 */}
-            <div className="print:page-break-before-always pt-8 border-t-2 border-dashed border-slate-300 mt-8">
-              <div className="text-center text-[10px] text-slate-400 pb-4 print:hidden font-semibold uppercase tracking-widest">
-                &mdash; Batas Halaman 1 / Lanjut ke Halaman 2 &mdash;
+            {/* TABEL CAPAIAN KOKURIKULER (e-Rapor SMP 2025.2 / BSKAP 058/H/KR/2025) - Halaman 2 bersih */}
+            <div className="rapor-page-break-before rapor-section-block space-y-1.5 pt-4 print:pt-0">
+              <div className="text-center text-[10px] text-slate-400 pb-2 border-t border-dashed border-slate-300 pt-3 print:hidden font-semibold uppercase tracking-widest">
+                &mdash; Halaman 2 (Kokurikuler, Ekstrakurikuler, Kehadiran &amp; Pengesahan) &mdash;
               </div>
-            </div>
-            {/* TABEL CAPAIAN KOKURIKULER (e-Rapor SMP 2025.2 / BSKAP 058/H/KR/2025) */}
-            <div className="space-y-1.5">
-              <h3 className="font-bold text-xs uppercase text-slate-900 tracking-wider">
+              <h3 className="font-bold text-xs uppercase text-slate-900 tracking-wider print:text-[9pt]">
                 B. Kegiatan Kokurikuler (Capaian Profil Lulusan)
               </h3>
               <table className="w-full text-xs text-left border-collapse border border-slate-400">
@@ -1124,29 +1128,35 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
                             ).join(', ')}. (Deskripsi akhir belum difinalisasi).`
                           : 'Capaian kegiatan kokurikuler untuk periode ini belum diinput oleh koordinator/guru terkait.';
 
+                      const rawDescText = savedDesc?.description?.trim() || levelSummary;
+                      const formattedKokDesc = formatKokurikulerDescriptionForRapor(rawDescText, {
+                        studentName: currentStudent?.name,
+                        activityName: act.name
+                      });
+
                       return (
-                        <tr key={act.id} className="align-top">
-                          <td className="px-2 py-1.5 text-center border-r border-slate-300">{idx + 1}</td>
-                          <td className="px-2 py-1.5 border-r border-slate-300">
+                        <tr key={act.id} className="align-top break-inside-avoid">
+                          <td className="px-1.5 py-1 text-center border-r border-slate-300">{idx + 1}</td>
+                          <td className="px-2 py-1 border-r border-slate-300 leading-snug">
                             <div className="font-bold text-slate-900">{act.name}</div>
-                            <div className="text-[11px] text-slate-600">
+                            <div className="text-[10.5px] print:text-[8pt] text-slate-600">
                               Tema: {act.theme}
                               {grp ? ` (${grp.name})` : ''}
                             </div>
                           </td>
-                          <td className="px-2 py-1.5 text-slate-800 text-[11px] leading-relaxed">
-                            {savedDesc?.description?.trim() || levelSummary}
+                          <td className="rapor-desc-cell px-2 py-1 text-slate-800 text-[11px] leading-[1.32]">
+                            {formattedKokDesc}
                           </td>
                         </tr>
                       );
                     })
                   ) : (
-                    <tr>
-                      <td className="px-2 py-1.5 text-center border-r border-slate-300">-</td>
-                      <td className="px-2 py-1.5 font-semibold border-r border-slate-300 text-slate-600">
+                    <tr className="break-inside-avoid">
+                      <td className="px-1.5 py-1 text-center border-r border-slate-300">-</td>
+                      <td className="px-2 py-1 font-semibold border-r border-slate-300 text-slate-600">
                         Belum ada kegiatan kokurikuler terdaftar
                       </td>
-                      <td className="px-2 py-1.5 text-slate-500 italic text-[11px]">
+                      <td className="rapor-desc-cell px-2 py-1 text-slate-500 italic text-[11px]">
                         Siswa belum terdaftar pada kelompok kegiatan kokurikuler untuk Tahun Pelajaran {academicYear} Semester {semester}.
                       </td>
                     </tr>
@@ -1155,7 +1165,7 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
               </table>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="rapor-section-block grid grid-cols-1 md:grid-cols-2 print:grid-cols-2 gap-3 print:gap-2.5">
               {/* Ekskul */}
               <div className="space-y-1.5">
                 <h3 className="font-bold text-xs uppercase text-slate-900 tracking-wider">
@@ -1227,11 +1237,11 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
             </div>
 
             {/* Catatan Wali Kelas */}
-            <div className="space-y-1.5">
-              <h3 className="font-bold text-xs uppercase text-slate-900 tracking-wider">
+            <div className="rapor-section-block space-y-1">
+              <h3 className="font-bold text-xs uppercase text-slate-900 tracking-wider print:text-[9pt]">
                 E. Catatan Wali Kelas
               </h3>
-              <div className="border border-slate-400 p-3 rounded text-xs bg-slate-50/50 leading-relaxed text-slate-800">
+              <div className="border border-slate-400 px-2.5 py-2 print:px-2 print:py-1.5 rounded text-xs print:text-[8.5pt] bg-slate-50/50 leading-[1.32] text-slate-800">
                 {studentNote?.growthNote
                   ? `${studentNote.growthNote} ${studentNote.suggestions || ''}`
                   : 'Pertahankan prestasi belajar, tingkatkan kehadiran, dan terus kembangkan bakat positif di sekolah.'}
@@ -1256,11 +1266,11 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
                 decisionText.startsWith('TINGGAL') || decisionText.startsWith('TIDAK');
 
               return (
-                <div className="space-y-1.5">
-                  <h3 className="font-bold text-xs uppercase text-slate-900 tracking-wider">
+                <div className="rapor-section-block space-y-1">
+                  <h3 className="font-bold text-xs uppercase text-slate-900 tracking-wider print:text-[9pt]">
                     F. Keputusan Kenaikan Kelas / Kelulusan
                   </h3>
-                  <div className={`border-2 p-3 rounded text-xs font-bold ${
+                  <div className={`border-2 px-2.5 py-2 print:px-2 print:py-1.5 rounded text-xs print:text-[8.5pt] font-bold ${
                     isTinggalOrGagal
                       ? 'border-rose-700 bg-rose-50/60 text-slate-900'
                       : 'border-slate-800 bg-slate-50 text-slate-900'
@@ -1275,12 +1285,12 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
             })()}
 
             {/* TANDA TANGAN RESMI PENGESAHAN */}
-            <div className="pt-6 space-y-8">
-              <div className="flex justify-between items-start text-xs">
+            <div className="rapor-signatures pt-4 print:pt-2 space-y-5 print:space-y-3">
+              <div className="flex justify-between items-start text-xs print:text-[8.5pt]">
                 <div className="text-center w-64">
                   <p className="invisible">Tanggal</p>
                   <p className="font-semibold">Orang Tua / Wali Siswa,</p>
-                  <div className="h-16 flex items-end justify-center pb-1"></div>
+                  <div className="h-14 print:h-11 flex items-end justify-center pb-1"></div>
                   <p className="font-bold border-b border-slate-900 inline-block px-4">
                     ( {parentSignName} )
                   </p>
@@ -1289,25 +1299,25 @@ export const CetakRaporView: React.FC<CetakRaporViewProps> = ({
                 <div className="text-center w-64">
                   <p>{school.reportPlace}, {school.reportDate}</p>
                   <p className="font-semibold">Wali Kelas,</p>
-                  <div className="h-16 flex items-end justify-center pb-1"></div>
+                  <div className="h-14 print:h-11 flex items-end justify-center pb-1"></div>
                   <p className="font-bold border-b border-slate-900 inline-block px-4">
                     {homeroomTeacher?.name || 'Wali Kelas'}
                   </p>
-                  <p className="text-[10px] text-slate-600 mt-0.5">
+                  <p className="text-[10px] print:text-[8pt] text-slate-600 mt-0.5">
                     NIP. {homeroomTeacher?.nip || '-'}
                   </p>
                 </div>
               </div>
 
               {/* Kepala Sekolah Center Signature */}
-              <div className="text-center pt-2">
+              <div className="text-center pt-1 print:pt-0 text-xs print:text-[8.5pt]">
                 <p>Mengetahui,</p>
                 <p className="font-semibold">Kepala Sekolah SMP Negeri 1 Rangsang</p>
-                <div className="h-16 flex items-end justify-center pb-1"></div>
-                <p className="font-bold border-b border-slate-900 inline-block px-8 text-sm">
+                <div className="h-14 print:h-11 flex items-end justify-center pb-1"></div>
+                <p className="font-bold border-b border-slate-900 inline-block px-8 text-sm print:text-[9.5pt]">
                   {school.headmasterName}
                 </p>
-                <p className="text-[11px] text-slate-700 mt-0.5 font-medium">
+                <p className="text-[11px] print:text-[8pt] text-slate-700 mt-0.5 font-medium">
                   NIP. {school.headmasterNip}
                 </p>
               </div>

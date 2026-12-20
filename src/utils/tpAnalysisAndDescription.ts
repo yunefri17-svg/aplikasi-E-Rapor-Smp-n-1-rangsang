@@ -412,10 +412,209 @@ export function analyzeStudentTPAttainment(params: {
   };
 }
 
+const MAX_SINGLE_TP_PHRASE_LENGTH = 90;
+const MAX_MULTI_TP_ITEM_LENGTH = 55;
+const MAX_COMBINED_TP_LIST_LENGTH = 155;
+export const MAX_RAPOR_HIGH_PARAGRAPH_CHARS = 240;
+export const MAX_RAPOR_LOW_PARAGRAPH_CHARS = 195;
+
+export function formatStudentNameTitleCase(rawName?: string): string {
+  const cleaned = String(rawName || '')
+    .trim()
+    .replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+
+  return cleaned
+    .split(' ')
+    .map((word) =>
+      word
+        .split(/([-'])/)
+        .map((segment) => {
+          if (segment === '-' || segment === "'" || !segment) return segment;
+          // Preserve dots inside initials like "M."
+          if (/^[A-Za-z]\.$/.test(segment)) {
+            return segment.toUpperCase();
+          }
+          const lower = segment.toLocaleLowerCase('id-ID');
+          return lower.charAt(0).toLocaleUpperCase('id-ID') + lower.slice(1);
+        })
+        .join('')
+    )
+    .join(' ');
+}
+
+function normalizeCompetenceWording(rawText: string): string {
+  let text = String(rawText || '').trim().replace(/\s+/g, ' ');
+  if (!text) return '';
+
+  // Fix common punctuation spacing glitches seen in legacy/manual TP inputs
+  text = text.replace(/\s+([,.;:!?])/g, '$1');
+  text = text.replace(/([,;:])([^\s\d"'”’])/g, '$1 $2');
+  text = text.replace(/\s*:\s*(\d+)/g, ': $1');
+
+  // Fix common duplicate/awkward phrases created when TP text starts with "peserta didik" or "dapat"
+  text = text.replace(/\bdalam\s+dapat\s+/gi, 'dalam ');
+  text = text.replace(/\bdalam\s+mampu\s+/gi, 'dalam ');
+  text = text.replace(/\bkhususnya\s+(peserta\s+didik|siswa|murid)\s+/gi, 'khususnya ');
+  text = text.replace(/\bdalam\s+(peserta\s+didik|siswa|murid)\s+/gi, 'dalam ');
+  text = text.replace(
+    /\b(khususnya|dalam|yaitu)\s+(Memahami|Mendeskripsikan|Menjelaskan|Menganalisis|Mengidentifikasi|Menerapkan|Menyajikan|Menyusun|Menampilkan)\b/g,
+    (_m, prep, verb) => `${prep} ${String(verb).toLowerCase()}`
+  );
+
+  // Normalize common capitalization typos inside mid-sentence
+  text = text.replace(/\bQ\.S\s+Surat\s+/gi, 'Q.S. ');
+  text = text.replace(/\bQ\.S\s+([a-zA-Z])/g, 'Q.S. $1');
+  text = text.replace(/\bpancasila\b/g, 'Pancasila');
+
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+const TRAILING_DANGLING_WORDS = new Set([
+  'dan',
+  'serta',
+  'yang',
+  'dengan',
+  'pada',
+  'dalam',
+  'di',
+  'ke',
+  'dari',
+  'untuk',
+  'yaitu',
+  'atau',
+  'adalah',
+  'sebagai',
+  'maupun',
+  'tentang',
+  'terhadap',
+  'oleh',
+  'bahwa',
+  'secara',
+  'hingga'
+]);
+
+function stripTrailingDanglingWords(text: string): string {
+  let out = text.trim().replace(/[,;:\-–\s]+$/, '');
+  let changed = true;
+  while (changed && out) {
+    changed = false;
+    const match = out.match(/^(.*?)[\s,]+([A-Za-zÀ-ÿ]+)$/);
+    if (match && TRAILING_DANGLING_WORDS.has(match[2].toLowerCase())) {
+      out = match[1].trim().replace(/[,;:\-–\s]+$/, '');
+      changed = true;
+    }
+  }
+  return out;
+}
+
+export function compactCompetenceParagraph(rawText: string, maxChars = MAX_RAPOR_HIGH_PARAGRAPH_CHARS): string {
+  const cleaned = normalizeCompetenceWording(rawText);
+  if (!cleaned) return '';
+  if (maxChars <= 0 || cleaned.length <= maxChars) {
+    return cleaned;
+  }
+
+  const minCut = Math.floor(maxChars * 0.52);
+  const windowText = cleaned.slice(0, maxChars + 1);
+
+  // 1. Prefer complete sentence boundary
+  const sentenceMatch = Math.max(windowText.lastIndexOf('. '), windowText.lastIndexOf('; '));
+  if (sentenceMatch >= minCut) {
+    const trimmed = stripTrailingDanglingWords(windowText.slice(0, sentenceMatch));
+    if (trimmed) return `${trimmed}.`;
+  }
+
+  // 2. Prefer natural Indonesian clause boundary
+  const clauseCandidates = [
+    windowText.lastIndexOf(', serta '),
+    windowText.lastIndexOf(', dan '),
+    windowText.lastIndexOf(' serta '),
+    windowText.lastIndexOf(', ')
+  ].filter((idx) => idx >= minCut);
+
+  if (clauseCandidates.length > 0) {
+    const cutIdx = Math.max(...clauseCandidates);
+    const trimmed = stripTrailingDanglingWords(windowText.slice(0, cutIdx));
+    if (trimmed) return `${trimmed}.`;
+  }
+
+  // 3. Fallback to clean word boundary
+  const spaceIdx = windowText.lastIndexOf(' ');
+  const rawCut = spaceIdx >= Math.floor(maxChars * 0.4) ? windowText.slice(0, spaceIdx) : windowText.slice(0, maxChars);
+  const trimmed = stripTrailingDanglingWords(rawCut);
+  return trimmed ? `${trimmed}.` : `${cleaned.slice(0, maxChars).trim()}.`;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function shouldKeepFirstTokenUppercase(text: string): boolean {
+  const firstToken = text.split(/[\s,.;:!?]+/)[0] || '';
+  if (!firstToken) return false;
+  // Preserve acronyms (TP, UUD, IPA, Q.S., dll.)
+  if (/^[A-Z0-9]{2,}$/.test(firstToken)) return true;
+  if (/^[A-Z]\.[A-Z]\.?$/.test(firstToken)) return true;
+  return false;
+}
+
+export function prependStudentNameNaturally(text: string, studentName?: string): string {
+  const body = String(text || '').trim();
+  if (!body) return '';
+
+  const formattedName = formatStudentNameTitleCase(studentName);
+  if (!formattedName) return body;
+
+  const lowerBody = body.toLocaleLowerCase('id-ID');
+  const lowerName = formattedName.toLocaleLowerCase('id-ID');
+
+  // Avoid duplicate or awkward openings
+  const nameRegex = new RegExp(`^${escapeRegExp(lowerName)}(?:\\b|[\\s,.;:])`, 'i');
+  if (nameRegex.test(lowerBody)) return body;
+  if (/^(ananda|peserta\s+didik|siswa|murid)\b/i.test(body)) return body;
+
+  // Avoid prepending to system warning/placeholder sentences
+  if (
+    /^(nilai dan deskripsi|deskripsi capaian|belum seluruh tp|belum ada bukti)/i.test(body)
+  ) {
+    return body;
+  }
+
+  const adjustedBody =
+    shouldKeepFirstTokenUppercase(body) || !/^[A-ZÀ-Ÿ][a-zà-ÿ]/.test(body)
+      ? body
+      : body.charAt(0).toLocaleLowerCase('id-ID') + body.slice(1);
+
+  return `${formattedName} ${adjustedBody}`;
+}
+
+function splitCombinedCompetenceParagraphs(text: string): string[] {
+  const raw = String(text || '').trim();
+  if (!raw) return [];
+
+  const newlineParts = raw
+    .split(/\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (newlineParts.length > 1) return newlineParts;
+
+  // Try splitting single-line combined text at standard second-paragraph openers
+  const splitMatch = raw.match(
+    /^(.+?[.!?])\s+((?:Perlu\s+(?:penguatan|pendampingan|bimbingan|peningkatan|latihan)|Pertahankan\s+|Sudah\s+menunjukkan\s+ketuntasan|Terus\s+pertahankan\s+|Konsisten\s+menunjukkan\s+|Belum\s+seluruh\s+TP).+)$/i
+  );
+  if (splitMatch) {
+    return [splitMatch[1].trim(), splitMatch[2].trim()].filter(Boolean);
+  }
+
+  return [raw];
+}
+
 function cleanTpPhrase(tp: { code: string; description: string }): string {
   let raw = String(tp.description || '').trim();
   raw = raw.replace(/^(peserta didik|siswa|murid)\s+(diharapkan\s+)?(dapat|mampu|terampil|bisa)\s+/i, '');
   raw = raw.replace(/[.]+$/, '').trim();
+  raw = normalizeCompetenceWording(raw);
   if (!raw) return tp.code;
   if (/^[A-Z][a-z]/.test(raw)) {
     raw = raw.charAt(0).toLowerCase() + raw.slice(1);
@@ -423,11 +622,103 @@ function cleanTpPhrase(tp: { code: string; description: string }): string {
   return raw;
 }
 
+function truncatePhraseAtBoundary(phrase: string, maxLen: number): string {
+  const cleaned = phrase.trim().replace(/[.]+$/, '').trim();
+  if (!cleaned || cleaned.length <= maxLen) return cleaned;
+  const slice = cleaned.slice(0, maxLen + 1);
+  const commaIdx = slice.lastIndexOf(', ');
+  if (commaIdx >= Math.floor(maxLen * 0.5)) {
+    return stripTrailingDanglingWords(slice.slice(0, commaIdx));
+  }
+  const spaceIdx = slice.lastIndexOf(' ');
+  const cut = spaceIdx >= Math.floor(maxLen * 0.45) ? slice.slice(0, spaceIdx) : slice.slice(0, maxLen);
+  return stripTrailingDanglingWords(cut);
+}
+
+function extractShortTpTopic(
+  tp: { code?: string; materi?: string; description: string },
+  fallbackPhrase: string,
+  maxLen = MAX_MULTI_TP_ITEM_LENGTH
+): string {
+  const materiClean = normalizeCompetenceWording(String(tp.materi || '').replace(/[.]+$/, '').trim());
+  if (materiClean && materiClean.length >= 3 && materiClean.length <= maxLen) {
+    if (/^[A-Z][a-z]/.test(materiClean)) {
+      return materiClean.charAt(0).toLowerCase() + materiClean.slice(1);
+    }
+    return materiClean;
+  }
+  return truncatePhraseAtBoundary(fallbackPhrase, maxLen);
+}
+
+function formatTpCodeLabel(rawCode?: string): string {
+  const code = String(rawCode || '').trim();
+  if (!code) return '';
+  return code.replace(/^TP\s*[-_]\s*/i, 'TP ');
+}
+
 function formatIndonesianList(items: string[]): string {
   if (items.length === 0) return '';
   if (items.length === 1) return items[0];
   if (items.length === 2) return `${items[0]} dan ${items[1]}`;
   return `${items.slice(0, -1).join(', ')}, serta ${items[items.length - 1]}`;
+}
+
+function summarizeTpPhrasesForRapor(
+  tps: Array<{ code?: string; materi?: string; description: string }>,
+  resolvedPhrases: string[]
+): string {
+  if (tps.length === 0 || resolvedPhrases.length === 0) return '';
+
+  // Single TP: keep full phrase unless extraordinarily long
+  if (resolvedPhrases.length === 1) {
+    const single = resolvedPhrases[0];
+    if (single.length <= MAX_SINGLE_TP_PHRASE_LENGTH + 45) return single;
+    const topic = extractShortTpTopic(tps[0], single, MAX_SINGLE_TP_PHRASE_LENGTH + 30);
+    return topic || truncatePhraseAtBoundary(single, MAX_SINGLE_TP_PHRASE_LENGTH + 30);
+  }
+
+  // Multiple TPs (> 1): check combined length first
+  const fullJoined = formatIndonesianList(resolvedPhrases);
+  if (fullJoined.length <= MAX_COMBINED_TP_LIST_LENGTH) {
+    return fullJoined;
+  }
+
+  // Tier 1: use concise topic / materi phrases
+  const conciseTopics = tps.map((tp, idx) =>
+    extractShortTpTopic(tp, resolvedPhrases[idx], MAX_MULTI_TP_ITEM_LENGTH)
+  );
+  const uniqueTopics = Array.from(new Set(conciseTopics.filter(Boolean)));
+  const topicJoined = formatIndonesianList(uniqueTopics);
+  if (topicJoined.length <= MAX_COMBINED_TP_LIST_LENGTH) {
+    return topicJoined;
+  }
+
+  // Tier 2: show concise TP codes with very short core labels (up to 3 items), or TP codes only
+  const codeLabels = tps
+    .map((tp) => formatTpCodeLabel(tp.code))
+    .filter(Boolean);
+  if (codeLabels.length === tps.length && codeLabels.length >= 2) {
+    if (codeLabels.length <= 3) {
+      const compactWithTopic = tps.map((tp, idx) => {
+        const shortTopic = extractShortTpTopic(tp, resolvedPhrases[idx], 32);
+        const code = formatTpCodeLabel(tp.code);
+        return shortTopic ? `${code} (${shortTopic})` : code;
+      });
+      const withTopicJoined = formatIndonesianList(compactWithTopic);
+      if (withTopicJoined.length <= MAX_COMBINED_TP_LIST_LENGTH + 20) {
+        return withTopicJoined;
+      }
+    }
+    return formatIndonesianList(codeLabels);
+  }
+
+  // Tier 3: take first 2 concise topics + count of remaining
+  const head = uniqueTopics.slice(0, 2).map((t) => truncatePhraseAtBoundary(t, 42));
+  const rest = Math.max(0, uniqueTopics.length - head.length);
+  if (rest > 0) {
+    return `${formatIndonesianList(head)}, serta ${rest} materi lainnya`;
+  }
+  return formatIndonesianList(head);
 }
 
 function matchTpBankPattern(
@@ -521,35 +812,43 @@ export function composeAutomaticCompetenceDescription(params: {
 
   let highestCompetenceDesc = '';
   if (optimalTPs.length > 0 && goodTPs.length > 0) {
-    const optList = formatIndonesianList(
+    const optList = summarizeTpPhrasesForRapor(
+      optimalTPs,
       optimalTPs.map((t) => formatTpPhraseWithPattern(t, 'optimal'))
     );
-    const goodList = formatIndonesianList(
+    const goodList = summarizeTpPhrasesForRapor(
+      goodTPs,
       goodTPs.map((t) => formatTpPhraseWithPattern(t, 'optimal'))
     );
     const optTpl = subBank?.optimalTemplate || DEFAULT_TP_PATTERNS_FALLBACK.optimalTemplate;
     const partOpt = renderTemplate(optTpl, optList);
     highestCompetenceDesc = `${partOpt.replace(/[.]+$/, '')}, serta menunjukkan pemahaman yang baik dalam ${goodList}.`;
   } else if (optimalTPs.length > 0) {
-    const optList = formatIndonesianList(
+    const optList = summarizeTpPhrasesForRapor(
+      optimalTPs,
       optimalTPs.map((t) => formatTpPhraseWithPattern(t, 'optimal'))
     );
     const optTpl = subBank?.optimalTemplate || DEFAULT_TP_PATTERNS_FALLBACK.optimalTemplate;
     highestCompetenceDesc = renderTemplate(optTpl, optList);
   } else if (goodTPs.length > 0) {
-    const goodList = formatIndonesianList(
+    const goodList = summarizeTpPhrasesForRapor(
+      goodTPs,
       goodTPs.map((t) => formatTpPhraseWithPattern(t, 'optimal'))
     );
     const goodTpl = subBank?.goodTemplate || DEFAULT_TP_PATTERNS_FALLBACK.goodTemplate;
     highestCompetenceDesc = renderTemplate(goodTpl, goodList);
   } else {
-    const baselineList = formatIndonesianList(improvementTPs.map((t) => cleanTpPhrase(t)));
+    const baselineList = summarizeTpPhrasesForRapor(
+      improvementTPs,
+      improvementTPs.map((t) => cleanTpPhrase(t))
+    );
     highestCompetenceDesc = `Sedang berproses membangun penguasaan dasar dalam ${baselineList} dan terus didorong meningkatkan capaian ketuntasan.`;
   }
 
   let lowestCompetenceDesc = '';
   if (improvementTPs.length > 0) {
-    const impList = formatIndonesianList(
+    const impList = summarizeTpPhrasesForRapor(
+      improvementTPs,
       improvementTPs.map((t) => formatTpPhraseWithPattern(t, 'improvement'))
     );
     const impTpl = subBank?.improvementTemplate || DEFAULT_TP_PATTERNS_FALLBACK.improvementTemplate;
@@ -653,7 +952,10 @@ export function composeDescriptionFromSelectedTPs(params: {
 
   let highestCompetenceDesc = '';
   if (optimalList.length > 0) {
-    const optPhrases = formatIndonesianList(optimalList.map((t) => formatCheckedTp(t, 'optimal')));
+    const optPhrases = summarizeTpPhrasesForRapor(
+      optimalList,
+      optimalList.map((t) => formatCheckedTp(t, 'optimal'))
+    );
     const optTpl =
       subBank?.optimalTemplate ||
       `Menunjukkan penguasaan yang sangat baik pada ${subjectLabel} dalam {tps}.`;
@@ -664,7 +966,8 @@ export function composeDescriptionFromSelectedTPs(params: {
 
   let lowestCompetenceDesc = '';
   if (improvementList.length > 0) {
-    const impPhrases = formatIndonesianList(
+    const impPhrases = summarizeTpPhrasesForRapor(
+      improvementList,
       improvementList.map((t) => formatCheckedTp(t, 'improvement'))
     );
     const impTpl =
@@ -699,7 +1002,55 @@ export interface RaporCompetenceDisplay {
   warningText?: string;
 }
 
-export function resolveRaporCompetenceDisplay(score?: AssessmentScore): RaporCompetenceDisplay {
+export interface RaporCompetenceDisplayOptions {
+  studentName?: string;
+  semester?: 'Ganjil' | 'Genap' | string;
+  compactLongText?: boolean;
+  maxHighParagraphChars?: number;
+  maxLowParagraphChars?: number;
+}
+
+function finalizeRaporPartsForDisplay(
+  rawParts: string[],
+  options?: RaporCompetenceDisplayOptions
+): string[] {
+  const cleanedParts = rawParts.map((p) => String(p || '').trim()).filter(Boolean);
+  if (cleanedParts.length === 0) return [];
+  if (!options || (!options.studentName && !options.compactLongText)) {
+    return cleanedParts;
+  }
+
+  const maxHigh = options.maxHighParagraphChars ?? MAX_RAPOR_HIGH_PARAGRAPH_CHARS;
+  const maxLow = options.maxLowParagraphChars ?? MAX_RAPOR_LOW_PARAGRAPH_CHARS;
+
+  // If caller passed a single combined string, split into paragraph 1 & 2 before formatting
+  const expandedParts =
+    cleanedParts.length === 1 ? splitCombinedCompetenceParagraphs(cleanedParts[0]) : cleanedParts;
+
+  return expandedParts.map((part, idx) => {
+    let text = part;
+    if (options.compactLongText) {
+      const limit = idx === 0 ? maxHigh : maxLow;
+      // Reserve space for the student name prefix on paragraph 1
+      const nameLen = idx === 0 ? formatStudentNameTitleCase(options.studentName).length + 1 : 0;
+      const effectiveLimit = idx === 0 ? Math.max(120, limit - Math.min(nameLen, 28)) : limit;
+      text = compactCompetenceParagraph(text, effectiveLimit);
+    } else {
+      text = normalizeCompetenceWording(text);
+    }
+
+    if (idx === 0 && options.studentName) {
+      text = prependStudentNameNaturally(text, options.studentName);
+    }
+
+    return text;
+  });
+}
+
+export function resolveRaporCompetenceDisplay(
+  score?: AssessmentScore,
+  options?: RaporCompetenceDisplayOptions
+): RaporCompetenceDisplay {
   if (!score) {
     const msg = 'Nilai dan deskripsi capaian kompetensi belum diinput oleh guru mata pelajaran.';
     return {
@@ -730,17 +1081,22 @@ export function resolveRaporCompetenceDisplay(score?: AssessmentScore): RaporCom
     const parts = [high, low].filter(Boolean);
     const combinedHighLow = parts.join(' ');
     if (explicitFull && explicitFull !== combinedHighLow) {
+      const formattedParts = finalizeRaporPartsForDisplay([explicitFull], options);
       return {
-        text: explicitFull,
-        parts: [explicitFull],
+        text: formattedParts.join(' '),
+        parts: formattedParts,
         isMissingScore: false,
         isIncompleteDescription: false,
         warningText: score.completenessWarning
       };
     }
+    const formattedParts = finalizeRaporPartsForDisplay(
+      parts.length > 0 ? parts : [combinedHighLow],
+      options
+    );
     return {
-      text: combinedHighLow,
-      parts: parts.length > 0 ? parts : [combinedHighLow],
+      text: formattedParts.join(' '),
+      parts: formattedParts,
       isMissingScore: false,
       isIncompleteDescription: false,
       warningText: score.completenessWarning
@@ -748,9 +1104,10 @@ export function resolveRaporCompetenceDisplay(score?: AssessmentScore): RaporCom
   }
 
   if (explicitFull) {
+    const formattedParts = finalizeRaporPartsForDisplay([explicitFull], options);
     return {
-      text: explicitFull,
-      parts: [explicitFull],
+      text: formattedParts.join(' '),
+      parts: formattedParts,
       isMissingScore: false,
       isIncompleteDescription: false,
       warningText: score.completenessWarning
@@ -795,7 +1152,9 @@ export function composeFormatifDescriptionsFromFlags(params: {
 }): FormatifFlagDescriptionResult {
   const { objectives, kktpMap, showMap, subjectName } = params;
 
+  const achievedItems: Array<{ code: string; materi?: string; description: string }> = [];
   const achievedPhrases: string[] = [];
+  const needImprovementItems: Array<{ code: string; materi?: string; description: string }> = [];
   const needImprovementPhrases: string[] = [];
   let shownCount = 0;
 
@@ -809,11 +1168,18 @@ export function composeFormatifDescriptionsFromFlags(params: {
       code: '',
       description: rawDesc || tp.materi || 'kompetensi yang dipelajari'
     });
+    const itemMeta = {
+      code: '', // Intentionally omit TP code per formatif flag spec
+      materi: tp.materi,
+      description: rawDesc || tp.materi || 'kompetensi yang dipelajari'
+    };
 
     const kktpVal = kktpMap?.[tp.id] ?? 1;
     if (kktpVal === 1) {
+      achievedItems.push(itemMeta);
       achievedPhrases.push(phrase);
     } else {
+      needImprovementItems.push(itemMeta);
       needImprovementPhrases.push(phrase);
     }
   });
@@ -833,12 +1199,12 @@ export function composeFormatifDescriptionsFromFlags(params: {
 
   const highestCompetenceDesc =
     achievedPhrases.length > 0
-      ? `Menunjukkan penguasaan yang sangat baik dalam hal ${formatIndonesianList(achievedPhrases)}.`
+      ? `Menunjukkan penguasaan yang sangat baik dalam hal ${summarizeTpPhrasesForRapor(achievedItems, achievedPhrases)}.`
       : `Sedang berproses membangun pemahaman dasar${subjectSuffix} dan terus didorong meningkatkan capaian kompetensi.`;
 
   const lowestCompetenceDesc =
     needImprovementPhrases.length > 0
-      ? `Perlu pendampingan dan peningkatan dalam hal ${formatIndonesianList(needImprovementPhrases)}.`
+      ? `Perlu pendampingan dan peningkatan dalam hal ${summarizeTpPhrasesForRapor(needImprovementItems, needImprovementPhrases)}.`
       : 'Sudah menunjukkan ketuntasan yang baik pada tujuan pembelajaran yang dinilai.';
 
   const finalDescription = [highestCompetenceDesc, lowestCompetenceDesc]

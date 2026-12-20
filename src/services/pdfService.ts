@@ -41,7 +41,10 @@ import {
   isStudentUnplotted,
   UNPLOTTED_CLASS_LABEL
 } from '../utils/studentPlacementHelper';
-import { getSubdimensionMap } from '../utils/kokurikulerHelper';
+import {
+  formatKokurikulerDescriptionForRapor,
+  getSubdimensionMap
+} from '../utils/kokurikulerHelper';
 import {
   buildPdfExtracurricularTableBody,
   resolveStudentExtracurricularRows
@@ -387,15 +390,18 @@ export const buildReportContentPages = (
   } = options;
 
   const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const sideMargin = 10;
+  const maxContentY = pageHeight - 10;
 
   // Title (Standar Kurikulum Merdeka - Tanpa Kop Surat di Halaman Nilai)
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('LAPORAN HASIL BELAJAR (RAPOR)', pageWidth / 2, 16, { align: 'center' });
-  doc.setFontSize(9);
-  doc.text(`KURIKULUM MERDEKA - TAHUN PELAJARAN ${academicYear}`, pageWidth / 2, 21, { align: 'center' });
+  doc.setFontSize(10.5);
+  doc.text('LAPORAN HASIL BELAJAR (RAPOR)', pageWidth / 2, 13, { align: 'center' });
+  doc.setFontSize(8.5);
+  doc.text(`KURIKULUM MERDEKA - TAHUN PELAJARAN ${academicYear}`, pageWidth / 2, 17.5, { align: 'center' });
 
-  // Student Identity Grid with perfectly aligned colons using autoTable
+  // Student Identity Grid with perfectly aligned colons using autoTable (total width 190mm)
   const identityRows = [
     ['Nama Peserta Didik', ':', student.name, 'Kelas', ':', classroom.name],
     ['NIS / NISN', ':', `${student.nis || '-'} / ${student.nisn || '-'}`, 'Fase', ':', 'Fase D'],
@@ -404,39 +410,41 @@ export const buildReportContentPages = (
   ];
 
   autoTable(doc, {
-    startY: 26,
+    startY: 22,
     body: identityRows,
     theme: 'plain',
+    rowPageBreak: 'avoid',
     styles: {
-      fontSize: 8.5,
+      fontSize: 8.2,
       cellPadding: 1,
       textColor: [20, 20, 20],
       font: 'helvetica'
     },
     columnStyles: {
-      0: { cellWidth: 36, fontStyle: 'normal' },
-      1: { cellWidth: 4, halign: 'center' },
-      2: { cellWidth: 64, fontStyle: 'bold' },
-      3: { cellWidth: 32, fontStyle: 'normal' },
-      4: { cellWidth: 4, halign: 'center' },
-      5: { cellWidth: 42, fontStyle: 'bold' }
+      0: { cellWidth: 33, fontStyle: 'normal' },
+      1: { cellWidth: 3.5, halign: 'center' },
+      2: { cellWidth: 71.5, fontStyle: 'bold' },
+      3: { cellWidth: 28, fontStyle: 'normal' },
+      4: { cellWidth: 3.5, halign: 'center' },
+      5: { cellWidth: 50.5, fontStyle: 'bold' }
     },
-    margin: { left: 14, right: 14 }
+    margin: { left: sideMargin, right: sideMargin, top: 10, bottom: 10 }
   });
 
   let currentY = (doc as any).lastAutoTable.finalY + 5;
 
   // A. Subject Grades Table Header
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.text('A. Nilai Hasil Belajar & Capaian Kompetensi', 14, currentY);
-  currentY += 4;
+  doc.setFontSize(8.8);
+  doc.text('A. Nilai Hasil Belajar & Capaian Kompetensi', sideMargin, currentY);
+  currentY += 3;
 
-  // Subject Grades Table
+  // Subject Grades Table (total width 190mm -> roomier padding fills Page 1 cleanly from No. 1–12 BMR)
   const tableRows = buildReportGradeRows({
     subjects,
     scores,
     studentId: student.id,
+    studentName: student.name,
     classId: classroom.id,
     academicYear,
     semester: (semester === 'Genap' ? 'Genap' : 'Ganjil'),
@@ -453,31 +461,36 @@ export const buildReportContentPages = (
     head: [['No', 'Mata Pelajaran', 'Nilai Akhir', 'Capaian Kompetensi']],
     body: tableRows,
     theme: 'plain',
+    rowPageBreak: 'avoid',
+    showHead: 'everyPage',
     styles: {
-      fontSize: 8,
-      cellPadding: 2,
+      fontSize: 7.5,
+      cellPadding: { top: 2.1, bottom: 2.1, left: 2.2, right: 2.2 },
       lineColor: [100, 100, 100],
       lineWidth: 0.1,
-      textColor: [20, 20, 20]
+      textColor: [20, 20, 20],
+      valign: 'top',
+      overflow: 'linebreak'
     },
     headStyles: {
       fillColor: [240, 244, 248],
       textColor: [0, 0, 0],
       fontStyle: 'bold',
-      halign: 'center'
+      halign: 'center',
+      cellPadding: { top: 2, bottom: 2, left: 2, right: 2 }
     },
     columnStyles: {
-      0: { halign: 'center', cellWidth: 10 },
-      1: { cellWidth: 46 },
-      2: { halign: 'center', cellWidth: 16, fontStyle: 'bold' },
-      3: { cellWidth: 110 }
+      0: { halign: 'center', cellWidth: 9 },
+      1: { cellWidth: 42 },
+      2: { halign: 'center', cellWidth: 14, fontStyle: 'bold' },
+      3: { cellWidth: 125 }
     },
-    margin: { left: 14, right: 14 }
+    margin: { left: sideMargin, right: sideMargin, top: 10, bottom: 10 }
   });
 
-  // EXACT PAGE BREAK: Page 1 ends after Section A Grades table. Page 2 starts with Section B Kokurikuler.
+  // Clean page break before Section B so Page 1 = Identity + A (1–12 BMR), Page 2 = B, C, D, E, F + Signatures
   doc.addPage();
-  let finalY = 18;
+  let finalY = 14;
 
   // B. Kegiatan Kokurikuler (Capaian Profil Lulusan)
   const studentGroups = kokurikulerGroups.filter(
@@ -517,8 +530,8 @@ export const buildReportContentPages = (
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.text('B. Kegiatan Kokurikuler (Capaian Profil Lulusan)', 14, finalY);
-  finalY += 3;
+  doc.text('B. Kegiatan Kokurikuler (Capaian Profil Lulusan)', sideMargin, finalY);
+  finalY += 2.5;
 
   const kokurikulerRows = studentActivities.map((act, idx) => {
     const grp = studentGroups.find((g) => g.id === act.groupId);
@@ -537,10 +550,15 @@ export const buildReportContentPages = (
       }
     }
 
+    const formattedDescText = formatKokurikulerDescriptionForRapor(descText, {
+      studentName: student.name,
+      activityName: act.name
+    });
+
     return [
       idx + 1,
       `${act.name}\nTema: ${act.theme}${grp ? ` (${grp.name})` : ''}`,
-      descText
+      formattedDescText
     ];
   });
 
@@ -557,23 +575,36 @@ export const buildReportContentPages = (
     head: [['No', 'Kegiatan Kokurikuler & Tema', 'Capaian & Deskripsi Profil Lulusan']],
     body: kokurikulerRows,
     theme: 'plain',
-    styles: { fontSize: 7.5, cellPadding: 2, lineColor: [100, 100, 100], lineWidth: 0.1, textColor: [20, 20, 20] },
+    rowPageBreak: 'avoid',
+    showHead: 'everyPage',
+    styles: {
+      fontSize: 7.8,
+      cellPadding: { top: 2, bottom: 2, left: 2.2, right: 2.2 },
+      lineColor: [100, 100, 100],
+      lineWidth: 0.1,
+      textColor: [20, 20, 20],
+      valign: 'top'
+    },
     headStyles: { fillColor: [240, 244, 248], fontStyle: 'bold', halign: 'center' },
     columnStyles: {
-      0: { halign: 'center', cellWidth: 10 },
+      0: { halign: 'center', cellWidth: 9 },
       1: { cellWidth: 56, fontStyle: 'bold' },
-      2: { cellWidth: 116 }
+      2: { cellWidth: 125 }
     },
-    margin: { left: 14, right: 14 }
+    margin: { left: sideMargin, right: sideMargin, top: 10, bottom: 10 }
   });
 
-  finalY = (doc as any).lastAutoTable.finalY + 5;
+  finalY = (doc as any).lastAutoTable.finalY + 6;
+  if (finalY > maxContentY - 26) {
+    doc.addPage();
+    finalY = 12;
+  }
 
   // C. Extracurriculars
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.text('C. Kegiatan Ekstrakurikuler', 14, finalY);
-  finalY += 3;
+  doc.text('C. Kegiatan Ekstrakurikuler', sideMargin, finalY);
+  finalY += 2.5;
 
   const resolvedEkskulRows = resolveStudentExtracurricularRows({
     studentId: student.id,
@@ -589,24 +620,34 @@ export const buildReportContentPages = (
     head: [['No', 'Kegiatan Ekstrakurikuler', 'Predikat', 'Keterangan']],
     body: ekskulRows,
     theme: 'plain',
-    styles: { fontSize: 7.5, cellPadding: 1.8, lineColor: [100, 100, 100], lineWidth: 0.1 },
+    rowPageBreak: 'avoid',
+    styles: {
+      fontSize: 7.4,
+      cellPadding: { top: 1.3, bottom: 1.3, left: 1.8, right: 1.8 },
+      lineColor: [100, 100, 100],
+      lineWidth: 0.1
+    },
     headStyles: { fillColor: [240, 244, 248], fontStyle: 'bold', halign: 'center' },
     columnStyles: {
-      0: { halign: 'center', cellWidth: 10 },
-      1: { cellWidth: 50 },
+      0: { halign: 'center', cellWidth: 9 },
+      1: { cellWidth: 52 },
       2: { halign: 'center', cellWidth: 26 },
-      3: { cellWidth: 96 }
+      3: { cellWidth: 103 }
     },
-    margin: { left: 14, right: 14 }
+    margin: { left: sideMargin, right: sideMargin, top: 10, bottom: 10 }
   });
 
-  finalY = (doc as any).lastAutoTable.finalY + 5;
+  finalY = (doc as any).lastAutoTable.finalY + 6;
+  if (finalY > maxContentY - 24) {
+    doc.addPage();
+    finalY = 14;
+  }
 
   // D. Attendance Box
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.text('D. Ketidakhadiran', 14, finalY);
-  finalY += 3;
+  doc.text('D. Ketidakhadiran', sideMargin, finalY);
+  finalY += 2.5;
 
   autoTable(doc, {
     startY: finalY,
@@ -616,21 +657,32 @@ export const buildReportContentPages = (
       ['Tanpa Keterangan', `${attendance?.alpa ?? 0} hari`]
     ],
     theme: 'plain',
-    styles: { fontSize: 7.5, cellPadding: 1.5, lineColor: [100, 100, 100], lineWidth: 0.1 },
-    columnStyles: {
-      0: { cellWidth: 50 },
-      1: { cellWidth: 40, halign: 'center' }
+    tableWidth: 90,
+    rowPageBreak: 'avoid',
+    styles: {
+      fontSize: 7.4,
+      cellPadding: { top: 1.2, bottom: 1.2, left: 2, right: 2 },
+      lineColor: [100, 100, 100],
+      lineWidth: 0.1
     },
-    margin: { left: 14 }
+    columnStyles: {
+      0: { cellWidth: 52 },
+      1: { cellWidth: 38, halign: 'center' }
+    },
+    margin: { left: sideMargin, right: sideMargin, top: 10, bottom: 10 }
   });
 
-  finalY = (doc as any).lastAutoTable.finalY + 5;
+  finalY = (doc as any).lastAutoTable.finalY + 6;
+  if (finalY > maxContentY - 18) {
+    doc.addPage();
+    finalY = 14;
+  }
 
   // E. Homeroom Note
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.text('E. Catatan Wali Kelas', 14, finalY);
-  finalY += 3;
+  doc.text('E. Catatan Wali Kelas', sideMargin, finalY);
+  finalY += 2.5;
 
   const noteText = homeroomNote?.growthNote
     ? `${homeroomNote.growthNote} ${homeroomNote.suggestions || ''}`
@@ -640,18 +692,28 @@ export const buildReportContentPages = (
     startY: finalY,
     body: [[noteText]],
     theme: 'plain',
-    styles: { fontSize: 7.5, cellPadding: 2.5, lineColor: [100, 100, 100], lineWidth: 0.1 },
-    margin: { left: 14, right: 14 }
+    rowPageBreak: 'avoid',
+    styles: {
+      fontSize: 7.4,
+      cellPadding: { top: 1.8, bottom: 1.8, left: 2.2, right: 2.2 },
+      lineColor: [100, 100, 100],
+      lineWidth: 0.1
+    },
+    margin: { left: sideMargin, right: sideMargin, top: 10, bottom: 10 }
   });
 
-  finalY = (doc as any).lastAutoTable.finalY + 5;
+  finalY = (doc as any).lastAutoTable.finalY + 6;
 
   // F. Promotion decision (if Genap semester)
   if (semester === 'Genap') {
+    if (finalY > maxContentY - 15) {
+      doc.addPage();
+      finalY = 14;
+    }
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
-    doc.text('F. Keputusan Kenaikan Kelas / Kelulusan', 14, finalY);
-    finalY += 3;
+    doc.text('F. Keputusan Kenaikan Kelas / Kelulusan', sideMargin, finalY);
+    finalY += 2.5;
 
     const defaultDecision =
       classroom.gradeLevel === '7'
@@ -667,32 +729,39 @@ export const buildReportContentPages = (
       startY: finalY,
       body: [[`Berdasarkan pencapaian seluruh kriteria, siswa ditetapkan: ${decision.toUpperCase()}`]],
       theme: 'plain',
-      styles: { fontSize: 8, cellPadding: 2.5, fontStyle: 'bold', lineColor: [100, 100, 100], lineWidth: 0.1 },
-      margin: { left: 14, right: 14 }
+      rowPageBreak: 'avoid',
+      styles: {
+        fontSize: 7.8,
+        cellPadding: { top: 1.8, bottom: 1.8, left: 2.2, right: 2.2 },
+        fontStyle: 'bold',
+        lineColor: [100, 100, 100],
+        lineWidth: 0.1
+      },
+      margin: { left: sideMargin, right: sideMargin, top: 10, bottom: 10 }
     });
-    finalY = (doc as any).lastAutoTable.finalY + 5;
+    finalY = (doc as any).lastAutoTable.finalY + 4;
   }
 
-  // Check if enough space for signatures
-  if (finalY > 235) {
+  // Check if enough space for signatures (~56mm needed)
+  if (finalY > maxContentY - 58) {
     doc.addPage();
-    finalY = 25;
+    finalY = 14;
   }
 
   // Signatures Section
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  const signY = finalY + 4;
-  const col1 = 20;
+  doc.setFontSize(8.2);
+  const signY = finalY + 3;
+  const col1 = 18;
   const col2 = pageWidth - 65;
 
   doc.text('Mengetahui,', col1, signY);
-  doc.text('Orang Tua / Wali Siswa,', col1, signY + 4.5);
+  doc.text('Orang Tua / Wali Siswa,', col1, signY + 4);
 
   doc.text(`${school.reportPlace}, ${school.reportDate}`, col2, signY);
-  doc.text('Wali Kelas,', col2, signY + 4.5);
+  doc.text('Wali Kelas,', col2, signY + 4);
 
-  const nameY = signY + 24;
+  const nameY = signY + 21;
   const parentSignName = student.fatherName || student.motherName || 'Orang Tua / Wali Siswa';
   doc.setFont('helvetica', 'bold');
   doc.text(`( ${parentSignName} )`, col1, nameY);
@@ -703,16 +772,16 @@ export const buildReportContentPages = (
   doc.setFont('helvetica', 'bold');
   doc.text(teacherName, col2, nameY);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
-  doc.text(`NIP. ${teacherNip}`, col2, nameY + 4);
+  doc.setFontSize(7.4);
+  doc.text(`NIP. ${teacherNip}`, col2, nameY + 3.8);
 
   // Center: Kepala Sekolah
-  const kepsekY = nameY + 12;
-  doc.setFontSize(8.5);
+  const kepsekY = nameY + 10;
+  doc.setFontSize(8.2);
   doc.text('Mengetahui,', pageWidth / 2, kepsekY, { align: 'center' });
-  doc.text('Kepala SMP Negeri 1 Rangsang,', pageWidth / 2, kepsekY + 4.5, { align: 'center' });
+  doc.text('Kepala SMP Negeri 1 Rangsang,', pageWidth / 2, kepsekY + 4, { align: 'center' });
 
-  const kepsekNameY = kepsekY + 22;
+  const kepsekNameY = kepsekY + 20;
   doc.setFont('helvetica', 'bold');
   doc.text(school.headmasterName, pageWidth / 2, kepsekNameY, { align: 'center' });
   doc.setFont('helvetica', 'normal');

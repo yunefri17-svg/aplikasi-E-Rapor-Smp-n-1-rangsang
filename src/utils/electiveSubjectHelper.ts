@@ -411,7 +411,11 @@ export function getElectiveHistoryRows(params: {
       else if (lowerClass.includes('vii') || lowerClass.includes('7')) gradeLevel = '7';
     }
 
-    const competence = resolveRaporCompetenceDisplay(sc);
+    const competence = resolveRaporCompetenceDisplay(sc, {
+      studentName: student.name,
+      semester: sc.semester,
+      compactLongText: true
+    });
     const descText =
       competence.isMissingScore || competence.isIncompleteDescription
         ? (sc.finalDescription || sc.highestCompetenceDesc || '').trim()
@@ -463,6 +467,7 @@ export function buildReportGradeRows(params: {
   subjects: Subject[];
   scores: AssessmentScore[];
   studentId?: string;
+  studentName?: string;
   classId?: string;
   academicYear: string;
   semester: 'Ganjil' | 'Genap';
@@ -472,6 +477,7 @@ export function buildReportGradeRows(params: {
     subjects,
     scores,
     studentId,
+    studentName,
     classId,
     academicYear,
     semester,
@@ -515,7 +521,11 @@ export function buildReportGradeRows(params: {
     const hasNumeric = hasEnteredNumericScore(sc);
     const rawScore = hasNumeric ? sc?.manualFinalScore ?? sc?.finalScore : undefined;
     const finalScoreText = rawScore !== undefined ? String(rawScore) : '-';
-    const competenceDisplay = resolveRaporCompetenceDisplay(sc);
+    const competenceDisplay = resolveRaporCompetenceDisplay(sc, {
+      studentName,
+      semester: targetSem,
+      compactLongText: true
+    });
 
     return {
       no: idx + 1,
