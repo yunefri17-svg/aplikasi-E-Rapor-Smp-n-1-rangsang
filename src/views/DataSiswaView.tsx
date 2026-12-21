@@ -49,31 +49,55 @@ interface DataSiswaViewProps {
 
 type StudentFormTab = 'identitas' | 'orangtua' | 'riwayat';
 
+const MAX_STUDENT_PHOTO_DATA_URL_CHARS = 15500; // ~11.5 KB binary JPEG (~15 KB total string -> <= 4 Firestore read units)
+
+const renderResizedJpeg = (
+  img: HTMLImageElement,
+  targetW: number,
+  targetH: number,
+  quality: number
+): string | null => {
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  const scale = Math.max(targetW / img.width, targetH / img.height);
+  const drawW = img.width * scale;
+  const drawH = img.height * scale;
+  const dx = (targetW - drawW) / 2;
+  const dy = (targetH - drawH) / 2;
+  ctx.drawImage(img, dx, dy, drawW, drawH);
+  return canvas.toDataURL('image/jpeg', quality);
+};
+
 const compressImageFileToDataUrl = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const targetW = 300;
-        const targetH = 400;
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(String(reader.result || ''));
-          return;
+        const fallbackRaw = String(reader.result || '');
+        const qualities = [0.72, 0.62, 0.54, 0.46];
+        let best = '';
+        for (const q of qualities) {
+          const candidate = renderResizedJpeg(img, 210, 280, q);
+          if (!candidate) {
+            resolve(fallbackRaw);
+            return;
+          }
+          best = candidate;
+          if (candidate.length <= MAX_STUDENT_PHOTO_DATA_URL_CHARS) {
+            resolve(candidate);
+            return;
+          }
         }
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, targetW, targetH);
-        const scale = Math.max(targetW / img.width, targetH / img.height);
-        const drawW = img.width * scale;
-        const drawH = img.height * scale;
-        const dx = (targetW - drawW) / 2;
-        const dy = (targetH - drawH) / 2;
-        ctx.drawImage(img, dx, dy, drawW, drawH);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        const compactCandidate = renderResizedJpeg(img, 180, 240, 0.52);
+        resolve(compactCandidate && compactCandidate.length < best.length ? compactCandidate : best);
       };
       img.onerror = () => reject(new Error('File gambar tidak valid.'));
       img.src = String(reader.result || '');
@@ -272,6 +296,7 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !editingStudent) return;
     if (!file.type.startsWith('image/')) {
       setPhotoError('Pilih file gambar (JPG/PNG).');

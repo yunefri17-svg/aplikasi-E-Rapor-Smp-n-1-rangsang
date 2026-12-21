@@ -2383,7 +2383,11 @@ export default function App() {
       }
       return { ...prev, students: newStudents };
     }, false, { collection: 'students', id: stampedStudent.id, data: stampedStudent });
-    bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: currentUser?.name });
+    bumpCloudAppStateMeta({
+      masterUpdated: true,
+      collections: ['students'],
+      updatedBy: currentUser?.name
+    });
     logActivity(
       currentUser,
       'Simpan Siswa',

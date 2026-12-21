@@ -51,8 +51,8 @@ const StudentCardPhoto: React.FC<{
     <div
       className="relative shrink-0 overflow-hidden bg-slate-50 flex flex-col items-center justify-center rounded-[1.4mm] border border-slate-300"
       style={{
-        width: '17.6mm',
-        height: '22.8mm'
+        width: '17.2mm',
+        height: '22.2mm'
       }}
     >
       {hasPhoto ? (
@@ -255,34 +255,34 @@ const StudentIdCardFront: React.FC<{
 
       {/* Header Area: Logo Meranti (Kiri) + Nama Sekolah (Tengah) + Logo Tut Wuri (Kanan) */}
       <div
-        className="relative flex items-center justify-between px-[5.0mm] pt-[2.3mm]"
-        style={{ height: '15.6mm', zIndex: 2 }}
+        className="relative flex items-center justify-between px-[5.0mm] pt-[2.0mm]"
+        style={{ height: '15.2mm', zIndex: 2 }}
       >
-        <div className="shrink-0 flex items-center justify-center" style={{ width: '10.2mm', height: '11.2mm' }}>
+        <div className="shrink-0 flex items-center justify-center" style={{ width: '10.0mm', height: '11.0mm' }}>
           <MerantiLogo customSrc={school.schoolLogo} className="w-full h-full" />
         </div>
 
         <div className="flex-1 text-center px-[1.5mm] min-w-0">
           <div
-            className="text-[8.2pt] font-extrabold tracking-tight uppercase leading-[1.1] truncate"
+            className="text-[8.1pt] font-extrabold tracking-tight uppercase leading-[1.1] truncate"
             style={{ color: theme.primaryColor }}
           >
             {schoolNameUpper}
           </div>
-          <div className="text-[4.6pt] font-bold text-slate-900 uppercase tracking-[0.03em] leading-tight mt-[0.5mm] truncate">
+          <div className="text-[4.6pt] font-bold text-slate-900 uppercase tracking-[0.03em] leading-tight mt-[0.45mm] truncate">
             KABUPATEN {kabupatenUpper} - PROVINSI {provinsiUpper}
           </div>
           <div
-            className="mx-auto mt-[0.85mm]"
+            className="mx-auto mt-[0.8mm]"
             style={{
               width: '46mm',
-              height: '0.7mm',
+              height: '0.68mm',
               backgroundColor: theme.accentColor
             }}
           />
         </div>
 
-        <div className="shrink-0 flex items-center justify-center" style={{ width: '10.6mm', height: '11.2mm' }}>
+        <div className="shrink-0 flex items-center justify-center" style={{ width: '10.4mm', height: '11.0mm' }}>
           <TutWuriHandayaniLogo className="w-full h-full" />
         </div>
       </div>
@@ -291,7 +291,7 @@ const StudentIdCardFront: React.FC<{
       <div
         className="relative flex items-center justify-between px-[3.8mm]"
         style={{
-          height: '5.5mm',
+          height: '5.3mm',
           backgroundColor: theme.primaryColor,
           color: theme.headerTextColor,
           zIndex: 2
@@ -300,17 +300,17 @@ const StudentIdCardFront: React.FC<{
         <div
           style={{
             width: '16.5mm',
-            height: '0.75mm',
+            height: '0.72mm',
             backgroundColor: theme.accentColor
           }}
         />
-        <span className="text-[8.5pt] font-extrabold tracking-[0.08em] uppercase leading-none">
+        <span className="text-[8.4pt] font-extrabold tracking-[0.08em] uppercase leading-none">
           KARTU PELAJAR
         </span>
         <div
           style={{
             width: '16.5mm',
-            height: '0.75mm',
+            height: '0.72mm',
             backgroundColor: theme.accentColor
           }}
         />
@@ -318,21 +318,21 @@ const StudentIdCardFront: React.FC<{
 
       {/* Body: Pas Foto (Kiri) | Identitas Siswa tanpa Kelas (Tengah) | QR Code (Kanan) */}
       <div
-        className="relative px-[4.6mm] pt-[2.2mm] flex items-start gap-[2.3mm]"
+        className="relative px-[4.6mm] pt-[1.5mm] flex items-start gap-[2.2mm]"
         style={{ zIndex: 2 }}
       >
         <StudentCardPhoto student={student} primaryColor={theme.primaryColor} />
 
-        <div className="flex-1 min-w-0 pt-[0.3mm] space-y-[1.1mm] text-[5.9pt] leading-[1.22]">
-          <div className="grid grid-cols-[12.4mm_2.1mm_1fr] items-baseline">
+        <div className="flex-1 min-w-0 pt-[0.15mm] space-y-[0.55mm] text-[5.75pt] leading-[1.14]">
+          <div className="grid grid-cols-[12.2mm_2.0mm_1fr] items-baseline">
             <span className="font-bold text-slate-900">Nama</span>
             <span className="font-bold text-slate-900 text-center">:</span>
-            <span className="text-[7.2pt] font-extrabold text-slate-900 leading-[1.12] line-clamp-2">
+            <span className="text-[7.0pt] font-extrabold text-slate-900 leading-[1.08] line-clamp-2">
               {displayName}
             </span>
           </div>
 
-          <div className="grid grid-cols-[12.4mm_2.1mm_1fr] items-baseline">
+          <div className="grid grid-cols-[12.2mm_2.0mm_1fr] items-baseline">
             <span className="font-bold text-slate-900">NIS / NISN</span>
             <span className="font-bold text-slate-900 text-center">:</span>
             <span className="font-semibold text-slate-900 tabular-nums truncate">
@@ -340,24 +340,56 @@ const StudentIdCardFront: React.FC<{
             </span>
           </div>
 
-          <div className="grid grid-cols-[12.4mm_2.1mm_1fr] items-baseline">
+          <div className="grid grid-cols-[12.2mm_2.0mm_1fr] items-baseline">
             <span className="font-bold text-slate-900">TTL</span>
             <span className="font-bold text-slate-900 text-center">:</span>
             <span className="font-medium text-slate-900 truncate">{ttlText}</span>
           </div>
 
-          <div className="grid grid-cols-[12.4mm_2.1mm_1fr] items-start">
+          <div className="grid grid-cols-[12.2mm_2.0mm_1fr] items-start">
             <span className="font-bold text-slate-900">Alamat</span>
             <span className="font-bold text-slate-900 text-center">:</span>
-            <span className="font-medium text-slate-800 leading-[1.18] line-clamp-2">
+            <span className="font-medium text-slate-800 leading-[1.12] line-clamp-2">
               {addrText}
             </span>
           </div>
         </div>
 
-        <div className="shrink-0 pt-[2.2mm]">
+        <div className="shrink-0 pt-[1.8mm]">
           <StudentCardQrSvg payload={qrPayload} />
         </div>
+      </div>
+
+      {/* Status Aktif Siswa */}
+      <div
+        className="absolute flex items-center gap-[1.1mm] px-[1.6mm] rounded-[0.75mm] whitespace-nowrap"
+        style={{
+          left: '23.8mm',
+          bottom: '7.3mm',
+          width: '40.6mm',
+          height: '3.5mm',
+          backgroundColor: `${theme.primaryColor}12`,
+          border: `0.2mm solid ${theme.primaryColor}45`,
+          zIndex: 2
+        }}
+      >
+        <span
+          className="shrink-0 rounded-full"
+          style={{
+            width: '1.25mm',
+            height: '1.25mm',
+            backgroundColor: theme.primaryColor
+          }}
+        />
+        <span
+          className="text-[4.15pt] font-extrabold tracking-[0.02em] leading-none"
+          style={{ color: theme.primaryColor }}
+        >
+          STATUS AKTIF
+        </span>
+        <span className="text-[3.95pt] font-medium text-slate-700 leading-none">
+          — Berlaku selama menjadi siswa
+        </span>
       </div>
     </div>
   );

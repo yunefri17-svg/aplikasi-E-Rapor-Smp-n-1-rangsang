@@ -281,7 +281,7 @@ function drawFrontCard(
   // Header Logos: Meranti (left) + Tut Wuri Handayani (right)
   if (merantiLogoBase64) {
     try {
-      doc.addImage(merantiLogoBase64, 'PNG', x + 5.0, y + 2.3, 10.2, 11.2);
+      doc.addImage(merantiLogoBase64, 'PNG', x + 5.0, y + 2.0, 10.0, 11.0);
     } catch {
       // Ignore logo failure
     }
@@ -289,7 +289,7 @@ function drawFrontCard(
 
   if (tutWuriLogoBase64) {
     try {
-      doc.addImage(tutWuriLogoBase64, 'PNG', x + CARD_W - 15.6, y + 2.3, 10.6, 11.2);
+      doc.addImage(tutWuriLogoBase64, 'PNG', x + CARD_W - 15.4, y + 2.0, 10.4, 11.0);
     } catch {
       // Ignore logo failure
     }
@@ -303,8 +303,8 @@ function drawFrontCard(
 
   doc.setTextColor(primaryRgb.r, primaryRgb.g, primaryRgb.b);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
-  doc.text(schoolNameUpper, centerX, y + 6.8, {
+  doc.setFontSize(8.1);
+  doc.text(schoolNameUpper, centerX, y + 6.5, {
     align: 'center',
     maxWidth: 50
   });
@@ -315,34 +315,34 @@ function drawFrontCard(
   doc.text(
     `KABUPATEN ${kabupatenUpper} - PROVINSI ${provinsiUpper}`,
     centerX,
-    y + 10.2,
+    y + 9.8,
     { align: 'center', maxWidth: 52 }
   );
 
   // Yellow/Accent horizontal rule under header text
   doc.setFillColor(accentRgb.r, accentRgb.g, accentRgb.b);
-  doc.rect(centerX - 23.0, y + 11.7, 46, 0.7, 'F');
+  doc.rect(centerX - 23.0, y + 11.3, 46, 0.68, 'F');
 
   // Full-width "KARTU PELAJAR" Banner Bar
-  const bannerY = y + 15.6;
-  const bannerH = 5.5;
+  const bannerY = y + 15.2;
+  const bannerH = 5.3;
   doc.setFillColor(primaryRgb.r, primaryRgb.g, primaryRgb.b);
   doc.rect(x, bannerY, CARD_W, bannerH, 'F');
 
   doc.setFillColor(accentRgb.r, accentRgb.g, accentRgb.b);
-  doc.rect(x + 3.8, bannerY + 2.38, 16.5, 0.75, 'F');
-  doc.rect(x + CARD_W - 20.3, bannerY + 2.38, 16.5, 0.75, 'F');
+  doc.rect(x + 3.8, bannerY + 2.29, 16.5, 0.72, 'F');
+  doc.rect(x + CARD_W - 20.3, bannerY + 2.29, 16.5, 0.72, 'F');
 
   doc.setTextColor(headerTextRgb.r, headerTextRgb.g, headerTextRgb.b);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.text('KARTU PELAJAR', centerX, bannerY + 4.0, { align: 'center' });
+  doc.setFontSize(8.4);
+  doc.text('KARTU PELAJAR', centerX, bannerY + 3.85, { align: 'center' });
 
-  // Left: Rounded Student Photo (17.6mm x 22.8mm)
+  // Left: Rounded Student Photo (17.2mm x 22.2mm)
   const photoX = x + 4.6;
-  const photoY = y + 23.3;
-  const photoW = 17.6;
-  const photoH = 22.8;
+  const photoY = y + 22.3;
+  const photoW = 17.2;
+  const photoH = 22.2;
 
   doc.setDrawColor(203, 213, 225);
   doc.setLineWidth(0.28);
@@ -381,11 +381,11 @@ function drawFrontCard(
   }
 
   // Center: Student Identity Rows (WITHOUT Kelas or Barcode)
-  const labelX = x + 24.5;
-  const colonX = x + 37.3;
-  const valX = x + 39.2;
-  const valMaxW = 28.0;
-  let curY = y + 25.8;
+  const labelX = x + 24.0;
+  const colonX = x + 36.6;
+  const valX = x + 38.4;
+  const valMaxW = 28.4;
+  let curY = y + 24.3;
 
   const formattedName = toTitleCaseName(student.name);
   const nisNisnText = `${student.nis || '-'} / ${student.nisn || '-'}`;
@@ -402,11 +402,11 @@ function drawFrontCard(
       lineHeight?: number;
     }
   ) => {
-    const valueSize = options?.valueFontSize ?? 5.9;
-    const lineHeight = options?.lineHeight ?? 3.1;
+    const valueSize = options?.valueFontSize ?? 5.75;
+    const lineHeight = options?.lineHeight ?? 2.75;
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(5.9);
+    doc.setFontSize(5.75);
     doc.setTextColor(15, 23, 42);
     doc.text(label, labelX, curY);
     doc.text(':', colonX, curY);
@@ -419,22 +419,53 @@ function drawFrontCard(
       options?.maxLines ?? 2
     );
     doc.text(lines, valX, curY);
-    curY += Math.max(1, lines.length) * lineHeight + 1.05;
+    curY += Math.max(1, lines.length) * lineHeight + 0.65;
   };
 
   drawRow('Nama', formattedName, {
     boldValue: true,
     maxLines: 2,
-    valueFontSize: 7.2,
-    lineHeight: 3.4
+    valueFontSize: 7.0,
+    lineHeight: 2.95
   });
   drawRow('NIS / NISN', nisNisnText, { boldValue: true, maxLines: 1 });
   drawRow('TTL', ttlText, { maxLines: 1 });
-  drawRow('Alamat', addrText, { maxLines: 2, lineHeight: 2.9 });
+  drawRow('Alamat', addrText, { maxLines: 2, lineHeight: 2.6 });
 
   // Right: QR Code Box (12.2mm x 12.2mm)
   const qrPayload = buildStudentCardQrPayload(student, school.name);
-  drawQrCodeBox(doc, x + 68.8, y + 25.5, 12.2, qrPayload);
+  drawQrCodeBox(doc, x + 68.8, y + 24.3, 12.2, qrPayload);
+
+  // Status Aktif Badge cleanly aligned under biodata above the bottom wave
+  const badgeX = x + 23.8;
+  const badgeY = y + 43.2;
+  const badgeW = 40.6;
+  const badgeH = 3.5;
+  const tintR = Math.round(255 - (255 - primaryRgb.r) * 0.08);
+  const tintG = Math.round(255 - (255 - primaryRgb.g) * 0.08);
+  const tintB = Math.round(255 - (255 - primaryRgb.b) * 0.08);
+  const borderR = Math.round(255 - (255 - primaryRgb.r) * 0.35);
+  const borderG = Math.round(255 - (255 - primaryRgb.g) * 0.35);
+  const borderB = Math.round(255 - (255 - primaryRgb.b) * 0.35);
+
+  doc.setFillColor(tintR, tintG, tintB);
+  doc.setDrawColor(borderR, borderG, borderB);
+  doc.setLineWidth(0.2);
+  doc.roundedRect(badgeX, badgeY, badgeW, badgeH, 0.75, 0.75, 'FD');
+
+  doc.setFillColor(primaryRgb.r, primaryRgb.g, primaryRgb.b);
+  doc.circle(badgeX + 2.2, badgeY + badgeH / 2, 0.62, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(4.15);
+  doc.setTextColor(primaryRgb.r, primaryRgb.g, primaryRgb.b);
+  doc.text('STATUS AKTIF', badgeX + 3.8, badgeY + 2.3);
+  const statusWordWidth = doc.getTextWidth('STATUS AKTIF');
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(3.95);
+  doc.setTextColor(51, 65, 85);
+  doc.text(' — Berlaku selama menjadi siswa', badgeX + 3.8 + statusWordWidth, badgeY + 2.3);
 
   // Dashed cut guide around CR80 rectangle
   drawDashedCutGuide(doc, x, y);
