@@ -163,6 +163,7 @@ import { DataReferensiView } from './views/DataReferensiView';
 import { DataSekolahView } from './views/DataSekolahView';
 import { DataGuruView } from './views/DataGuruView';
 import { DataSiswaView } from './views/DataSiswaView';
+import { KartuPelajarView } from './views/KartuPelajarView';
 import { RombelView } from './views/RombelView';
 import { DataMapelView } from './views/DataMapelView';
 import { DataKurikulumView } from './views/DataKurikulumView';
@@ -1099,7 +1100,10 @@ export default function App() {
       setCurrentUser(null);
       setAuthContext(null);
       setActiveMenu('dashboard');
-      pushAlert('error', 'Akun Anda telah dinonaktifkan oleh Administrator.');
+      pushAlert(
+        'error',
+        'Akses Anda ditolak oleh Admin. Silakan hubungi Admin (Feri_FiZ) untuk mengaktifkan kembali akun Anda.'
+      );
     }
   }, [isAuthenticated, currentUser, db.users]);
 
@@ -5522,6 +5526,15 @@ export default function App() {
               onSaveStudent={handleSaveStudent}
               onDeleteStudent={handleDeleteStudent}
               onNavigateToImport={() => handleSelectMenu('impor-ekspor')}
+              currentUser={effectiveUser}
+            />
+          )}
+
+          {activeMenu === 'kartu-pelajar' && (
+            <KartuPelajarView
+              school={db.schoolProfile}
+              students={db.students}
+              classrooms={db.classrooms}
               currentUser={effectiveUser}
             />
           )}

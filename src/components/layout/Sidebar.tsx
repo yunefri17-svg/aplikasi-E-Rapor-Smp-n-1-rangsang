@@ -30,6 +30,7 @@ import {
   Upload,
   Scale,
   FileText,
+  IdCard,
   X
 } from 'lucide-react';
 import { UserRole } from '../../types/erapor';
@@ -42,6 +43,7 @@ export type MenuId =
   | 'data-sekolah'
   | 'data-guru'
   | 'data-siswa'
+  | 'kartu-pelajar'
   | 'rombel'
   | 'data-mapel'
   | 'data-kurikulum'
@@ -133,6 +135,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { id: 'data-sekolah', label: '3. Data Sekolah', icon: School, roles: ['admin', 'kepsek'] },
         { id: 'data-guru', label: '4. Data Guru & GTK', icon: UserCheck, badge: counts?.teachers, roles: ['admin', 'kepsek'] },
         { id: 'data-siswa', label: '5. Data Siswa', icon: GraduationCap, badge: counts?.students, roles: ['admin', 'guru', 'walikelas', 'kepsek'] },
+        { id: 'kartu-pelajar', label: 'Kartu Pelajar', icon: IdCard, roles: ['admin', 'guru', 'walikelas', 'kepsek'] },
         { id: 'rombel', label: '6. Rombongan Belajar', icon: Users, badge: counts?.classes, roles: ['admin', 'guru', 'walikelas', 'kepsek'] },
         { id: 'data-mapel', label: '7. Data Mata Pelajaran', icon: BookMarked, badge: counts?.subjects, roles: ['admin', 'guru', 'walikelas', 'kepsek'] },
         { id: 'data-kurikulum', label: '8. Data Kurikulum', icon: Sparkles, roles: ['admin', 'guru', 'walikelas', 'kepsek'] },

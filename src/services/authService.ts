@@ -136,7 +136,7 @@ export async function loginUser(
   if (matchedUser.status === 'inactive') {
     return {
       success: false,
-      error: 'Akun Anda dinonaktifkan oleh Administrator. Silakan hubungi bagian kurikulum/operator sekolah.'
+      error: 'Akses Anda ditolak oleh Admin. Silakan hubungi Admin (Feri_FiZ) untuk mengaktifkan kembali akun Anda.'
     };
   }
 

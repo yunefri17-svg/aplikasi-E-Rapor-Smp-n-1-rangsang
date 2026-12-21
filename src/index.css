@@ -136,6 +136,54 @@
     page-break-after: auto;
     break-after: auto;
   }
+
+  .kartu-pelajar-print-root {
+    page: kartu-pelajar-a4;
+    background: #ffffff !important;
+    color: #000000 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+  }
+
+  .kartu-pelajar-a4-page {
+    width: 190mm !important;
+    min-height: 0 !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .kartu-pelajar-a4-page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  .kartu-pelajar-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, 85.6mm) !important;
+    justify-content: space-between !important;
+    row-gap: 3mm !important;
+    width: 181mm !important;
+    margin: 0 auto !important;
+  }
+
+  .kartu-pelajar-card-slot {
+    width: 85.6mm !important;
+    height: 54mm !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+}
+
+@page kartu-pelajar-a4 {
+  size: A4 portrait;
+  margin: 6mm 10mm;
 }
 
 .buku-induk-paper-light {
@@ -143,4 +191,5 @@
   color: #0f172a;
   color-scheme: light;
 }
+
 
