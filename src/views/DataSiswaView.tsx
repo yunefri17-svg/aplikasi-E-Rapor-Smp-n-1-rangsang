@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Student, Classroom, User } from '../types/erapor';
+import { Student, Classroom, User, SchoolProfile } from '../types/erapor';
 import {
   GraduationCap,
   Plus,
@@ -14,7 +14,8 @@ import {
   Users,
   History,
   Camera,
-  AlertTriangle
+  AlertTriangle,
+  BarChart3
 } from 'lucide-react';
 import {
   checkStudentIdentityConsistency,
@@ -37,10 +38,12 @@ import {
   isStudentUnplotted,
   UNPLOTTED_CLASS_LABEL
 } from '../utils/studentPlacementHelper';
+import { StudentAgeRecapSection } from '../components/students/StudentAgeRecapSection';
 
 interface DataSiswaViewProps {
   students: Student[];
   classrooms: Classroom[];
+  school?: Partial<SchoolProfile> | null;
   onSaveStudent: (student: Student) => void;
   onDeleteStudent: (studentId: string) => void;
   onNavigateToImport: () => void;
@@ -110,6 +113,7 @@ const compressImageFileToDataUrl = (file: File): Promise<string> => {
 export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
   students,
   classrooms,
+  school,
   onSaveStudent,
   onDeleteStudent,
   onNavigateToImport,
@@ -123,6 +127,7 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
   const canEditStudent = (std: Student) =>
     isAdmin || (isWaliKelas && Boolean(authorizedClassId) && std.classId === authorizedClassId);
 
+  const [viewMode, setViewMode] = useState<'list' | 'age_recap'>('list');
   const [search, setSearch] = useState('');
   const [filterClass, setFilterClass] = useState<string>(
     isWaliKelas ? authorizedClassId || '__unassigned__' : 'all'
@@ -425,8 +430,53 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
         </div>
       </div>
 
-      {/* Filter and search bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 flex flex-col md:flex-row gap-3 items-center justify-between">
+      {/* Sub-navigation tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200">
+          <button
+            type="button"
+            onClick={() => setViewMode('list')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              viewMode === 'list'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5 text-blue-600" />
+            Daftar Siswa
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('age_recap')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              viewMode === 'age_recap'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5 text-emerald-600" />
+            Rekap Umur Siswa
+          </button>
+        </div>
+      </div>
+
+      {viewMode === 'age_recap' ? (
+        <StudentAgeRecapSection
+          students={
+            isWaliKelas
+              ? students.filter((s) => s.classId === authorizedClassId)
+              : students
+          }
+          classrooms={visibleClassrooms}
+          school={school}
+          scopedClassLabel={isWaliKelas ? authorizedClass?.name : undefined}
+          onEditStudent={handleOpenEdit}
+          canEditStudent={canEditStudent}
+        />
+      ) : (
+        <>
+          {/* Filter and search bar */}
+          <div className="bg-white p-4 rounded-xl border border-slate-200 flex flex-col md:flex-row gap-3 items-center justify-between">
         <div className="relative w-full md:w-80">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
           <input
@@ -595,6 +645,8 @@ export const DataSiswaView: React.FC<DataSiswaViewProps> = ({
           </table>
         </div>
       </div>
+        </>
+      )}
 
       {/* Delete Confirmation Modal */}
       {deleteConfirmId && (

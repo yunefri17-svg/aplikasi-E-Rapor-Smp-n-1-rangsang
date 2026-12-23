@@ -5527,6 +5527,7 @@ export default function App() {
             <DataSiswaView
               students={db.students}
               classrooms={db.classrooms}
+              school={db.schoolProfile}
               onSaveStudent={handleSaveStudent}
               onDeleteStudent={handleDeleteStudent}
               onNavigateToImport={() => handleSelectMenu('impor-ekspor')}
