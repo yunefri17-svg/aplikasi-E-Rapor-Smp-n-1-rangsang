@@ -8,6 +8,7 @@ import {
   fetchFromFirestoreDetailed
 } from '../services/firebaseSync';
 import { auth, uploadSchoolAsset } from '../services/firebase';
+import { getSavedAuthSessionContext } from '../services/authService';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   getAvailableAcademicYears,
@@ -167,12 +168,16 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
   const handleTestConnection = async (forceCheck: boolean = false) => {
     setTestingConnection(true);
     const res = await testFirestoreConnection(forceCheck);
+    const fallbackNotice =
+      res.permissionDenied && (!auth.currentUser || auth.currentUser.isAnonymous)
+        ? getSavedAuthSessionContext()?.notice
+        : undefined;
     setConnectionResult({
       tested: true,
       success: res.success,
       quotaExceeded: Boolean(res.quotaExceeded || res.readQuotaExceeded),
       permissionDenied: Boolean(res.permissionDenied),
-      message: res.message,
+      message: fallbackNotice || res.message,
       latencyMs: res.latencyMs
     });
     setTestingConnection(false);

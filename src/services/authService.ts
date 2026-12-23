@@ -217,12 +217,16 @@ export async function loginUser(
           providerId = 'password';
         } catch (createErr: any) {
           const createCode = createErr?.code || '';
-          if (createCode === 'auth/email-already-in-use') {
+          if (createCode === 'auth/operation-not-allowed') {
+            notice =
+              'Metode login Email/Password belum diaktifkan di Firebase Console → Authentication → Sign-in method. Untuk Admin, silakan gunakan tombol "Masuk dengan Google" agar langsung terverifikasi Cloud tanpa verifikasi ulang.';
+          } else if (createCode === 'auth/email-already-in-use') {
             notice =
               'Akun Firebase Auth dengan email sekolah tersebut memiliki kata sandi berbeda. Sesi berjalan dengan fallback anonim terbatas hingga kata sandi disinkronkan.';
           } else if (createCode === 'auth/unauthorized-domain') {
+            const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
             notice =
-              'Domain Vercel belum didaftarkan di Firebase Console -> Authentication -> Authorized Domains. Sesi menggunakan fallback anonim terbatas.';
+              `Domain '${host}' belum didaftarkan di Firebase Console → Authentication → Settings → Authorized domains. Sesi menggunakan fallback anonim terbatas.`;
           } else {
             notice = `Autentikasi Email/Password belum aktif penuh (${createCode || createErr?.message || 'fallback'}). Sesi menggunakan fallback anonim terbatas.`;
           }
@@ -230,6 +234,19 @@ export async function loginUser(
             await signInAnonymously(auth);
           } catch {}
         }
+      } else if (errCode === 'auth/operation-not-allowed') {
+        notice =
+          'Metode login Email/Password belum diaktifkan di Firebase Console → Authentication → Sign-in method. Untuk Admin, silakan gunakan tombol "Masuk dengan Google" agar langsung terverifikasi Cloud tanpa verifikasi ulang.';
+        try {
+          await signInAnonymously(auth);
+        } catch {}
+      } else if (errCode === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+        notice =
+          `Domain '${host}' belum didaftarkan di Firebase Console → Authentication → Settings → Authorized domains.`;
+        try {
+          await signInAnonymously(auth);
+        } catch {}
       } else {
         notice = `Autentikasi Firebase Email/Password menggunakan fallback anonim (${errCode || 'koneksi'}).`;
         try {

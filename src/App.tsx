@@ -327,6 +327,40 @@ export default function App() {
       }
     }
 
+    const hasVerifiedSession = Boolean(
+      auth.currentUser &&
+        !auth.currentUser.isAnonymous &&
+        (savedCtx?.verificationStatus === 'verified_google' ||
+          savedCtx?.verificationStatus === 'verified_password')
+    );
+
+    if (hasVerifiedSession) {
+      setCloudSyncState((prev) => ({
+        ...prev,
+        status: isReadQuotaExhaustedNow() ? 'quota_exceeded' : 'connected',
+        permissionDenied: false,
+        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        message: 'Sesi Cloud terverifikasi. Menghubungkan sinkronisasi...'
+      }));
+      testFirestoreConnection(true)
+        .then((conn) => {
+          if (conn.success && !isReadQuotaExhaustedNow()) {
+            startRealtimeSync();
+          }
+        })
+        .catch(() => {});
+    } else if (savedCtx?.verificationStatus === 'unverified_anonymous_fallback') {
+      setCloudSyncState((prev) => ({
+        ...prev,
+        status: 'error',
+        permissionDenied: true,
+        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        message:
+          savedCtx.notice ||
+          'Sesi Cloud belum terverifikasi aturan Zero-Trust. Aktifkan Email/Password di Firebase Console atau masuk menggunakan Google Admin.'
+      }));
+    }
+
     if (
       user.role === 'admin' &&
       (savedCtx?.verificationStatus === 'verified_google' || savedCtx?.verificationStatus === 'verified_password')
@@ -1170,8 +1204,20 @@ export default function App() {
     const unsubscribeAuth = onAuthStateChanged(auth, (fbUser) => {
       if (!isMounted) return;
       setAuthContext(getSavedAuthSessionContext());
-      if (fbUser && !fbUser.isAnonymous && !isReadQuotaExhaustedNow()) {
-        startRealtimeSync();
+      if (fbUser && !fbUser.isAnonymous) {
+        setCloudSyncState((prev) =>
+          prev.permissionDenied
+            ? {
+                ...prev,
+                status: isReadQuotaExhaustedNow() ? 'quota_exceeded' : 'connected',
+                permissionDenied: false,
+                message: 'Sesi Cloud terverifikasi dan aktif.'
+              }
+            : prev
+        );
+        if (!isReadQuotaExhaustedNow()) {
+          startRealtimeSync();
+        }
       }
     });
 
