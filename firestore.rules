@@ -1,5 +1,12 @@
 rules_version = '2';
 
+// =============================================================================
+// firestore.rules — PRODUKSI ZERO-TRUST RBAC & SCHEMA VALIDATION
+// e-Rapor SMP Negeri 1 Rangsang
+// Project ID : reverberant-tangent-vt3g1
+// Database ID: ai-studio-eraporsmpn1rangs-ef6a47b0-810d-45e3-82b2-295552400b20
+// =============================================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -8,9 +15,20 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Helpers for Kokurikuler validation & integrity
-    function isValidKokId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 256 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    // =========================================================================
+    // PRIMITIF VALIDASI & IDENTITAS SERVER-SIDE
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedAuth() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 256 && id.matches('^[a-zA-Z0-9_.\\-]+$');
     }
 
     function isStrBounded(val, minLen, maxLen) {
@@ -21,208 +39,81 @@ service cloud.firestore {
       return sem in ['Ganjil', 'Genap'];
     }
 
+    function isValidScoreNumber(val) {
+      return val is number && val >= 0 && val <= 100;
+    }
+
     function isValidKokLevel(lv) {
       return lv in ['Berkembang', 'Cakap', 'Mahir'];
     }
 
-    function isGroupAssessmentUnlocked(groupId) {
-      return !exists(/databases/$(database)/documents/kokurikuler_groups/$(groupId))
-        || get(/databases/$(database)/documents/kokurikuler_groups/$(groupId)).data.get('isAssessmentLocked', false) != true;
+    // Bootstrap Admin terverifikasi via Google Sign-In
+    function isBootstrappedAdmin() {
+      return isVerifiedAuth()
+        && request.auth.token.get('email', '').lower() == 'yunefri17@gmail.com'
+        && request.auth.token.get('email_verified', false) == true;
     }
 
-    function isValidKokDimension(data) {
-      return data.keys().hasAll(['id', 'order', 'name', 'shortName', 'description', 'subdimensions'])
-        && data.keys().hasOnly(['id', 'order', 'name', 'shortName', 'description', 'subdimensions', 'isLocked', 'updatedAt'])
-        && isValidKokId(data.id)
-        && data.order is int && data.order >= 1 && data.order <= 20
-        && isStrBounded(data.name, 2, 200)
-        && isStrBounded(data.shortName, 2, 120)
-        && isStrBounded(data.description, 2, 1000)
-        && data.subdimensions is list && data.subdimensions.size() >= 1 && data.subdimensions.size() <= 15
-        && (!('isLocked' in data) || data.isLocked is bool)
-        && (!('updatedAt' in data) || isStrBounded(data.updatedAt, 0, 64));
+    // Pembacaan role & cakupan tugas tepercaya dari /auth_uid_bindings/{uid}
+    function hasBindingDoc() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/auth_uid_bindings/$(request.auth.uid));
     }
 
-    function isValidKokTheme(data) {
-      return data.keys().hasAll(['id', 'name', 'isActive'])
-        && data.keys().hasOnly(['id', 'name', 'description', 'isActive'])
-        && isValidKokId(data.id)
-        && isStrBounded(data.name, 2, 200)
-        && (!('description' in data) || isStrBounded(data.description, 0, 1000))
-        && data.isActive is bool;
+    function bindingData() {
+      return get(/databases/$(database)/documents/auth_uid_bindings/$(request.auth.uid)).data;
     }
 
-    function isValidKokGroup(data) {
-      return data.keys().hasAll([
-          'id', 'code', 'name', 'academicYear', 'semester', 'theme', 'phase',
-          'classIds', 'coordinatorTeacherId', 'involvedTeacherIds', 'studentIds',
-          'status', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'schoolId', 'code', 'name', 'academicYear', 'semester', 'theme', 'phase',
-          'classIds', 'coordinatorTeacherId', 'coordinatorName', 'involvedTeacherIds',
-          'involvedTeacherDimensions', 'studentIds', 'status', 'isAssessmentLocked',
-          'createdAt', 'updatedAt'
-        ])
-        && isValidKokId(data.id)
-        && (!('schoolId' in data) || isStrBounded(data.schoolId, 0, 100))
-        && isStrBounded(data.code, 1, 60)
-        && isStrBounded(data.name, 2, 200)
-        && isStrBounded(data.academicYear, 4, 20)
-        && isValidSemester(data.semester)
-        && isStrBounded(data.theme, 2, 200)
-        && isStrBounded(data.phase, 1, 80)
-        && data.classIds is list && data.classIds.size() <= 50
-        && isStrBounded(data.coordinatorTeacherId, 1, 128)
-        && (!('coordinatorName' in data) || isStrBounded(data.coordinatorName, 0, 200))
-        && data.involvedTeacherIds is list && data.involvedTeacherIds.size() <= 100
-        && (!('involvedTeacherDimensions' in data) || data.involvedTeacherDimensions is map)
-        && data.studentIds is list && data.studentIds.size() <= 600
-        && data.status in ['Aktif', 'Nonaktif']
-        && (!('isAssessmentLocked' in data) || data.isAssessmentLocked is bool)
-        && isStrBounded(data.createdAt, 4, 64)
-        && isStrBounded(data.updatedAt, 4, 64);
+    function isActiveBoundStaff() {
+      return isVerifiedAuth()
+        && hasBindingDoc()
+        && bindingData().get('status', 'active') != 'inactive';
     }
 
-    function isValidKokActivity(data) {
-      return data.keys().hasAll([
-          'id', 'orderIndex', 'name', 'finalObjective', 'groupId', 'theme',
-          'phase', 'academicYear', 'semester', 'dimensionIds', 'subdimensionIds',
-          'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'schoolId', 'orderIndex', 'name', 'finalObjective', 'groupId', 'theme',
-          'phase', 'academicYear', 'semester', 'dimensionIds', 'subdimensionIds',
-          'isLocked', 'createdAt', 'updatedAt'
-        ])
-        && isValidKokId(data.id)
-        && (!('schoolId' in data) || isStrBounded(data.schoolId, 0, 100))
-        && data.orderIndex is number && data.orderIndex >= 1 && data.orderIndex <= 500
-        && isStrBounded(data.name, 2, 250)
-        && isStrBounded(data.finalObjective, 2, 2000)
-        && isValidKokId(data.groupId)
-        && isStrBounded(data.theme, 2, 200)
-        && isStrBounded(data.phase, 1, 80)
-        && isStrBounded(data.academicYear, 4, 20)
-        && isValidSemester(data.semester)
-        && data.dimensionIds is list && data.dimensionIds.size() >= 1 && data.dimensionIds.size() <= 8
-        && data.subdimensionIds is list && data.subdimensionIds.size() >= 1 && data.subdimensionIds.size() <= 30
-        && (!('isLocked' in data) || data.isLocked is bool)
-        && isStrBounded(data.createdAt, 4, 64)
-        && isStrBounded(data.updatedAt, 4, 64);
+    function bindingStr(field) {
+      return (field in bindingData() && bindingData()[field] is string) ? bindingData()[field] : '';
     }
 
-    function isValidKokScore(data) {
-      return data.keys().hasAll([
-          'id', 'academicYear', 'semester', 'groupId', 'activityId',
-          'studentId', 'rombelId', 'dimensionId', 'subdimensionId',
-          'teacherId', 'level', 'status', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'schoolId', 'academicYear', 'semester', 'groupId', 'activityId',
-          'studentId', 'rombelId', 'dimensionId', 'subdimensionId',
-          'teacherId', 'level', 'status', 'createdAt', 'updatedAt'
-        ])
-        && isValidKokId(data.id)
-        && (!('schoolId' in data) || isStrBounded(data.schoolId, 0, 100))
-        && isStrBounded(data.academicYear, 4, 20)
-        && isValidSemester(data.semester)
-        && isValidKokId(data.groupId)
-        && isValidKokId(data.activityId)
-        && isStrBounded(data.studentId, 1, 128)
-        && isStrBounded(data.rombelId, 0, 128)
-        && isStrBounded(data.dimensionId, 1, 64)
-        && isStrBounded(data.subdimensionId, 1, 64)
-        && isStrBounded(data.teacherId, 1, 128)
-        && isValidKokLevel(data.level)
-        && data.status in ['Draft', 'Tersimpan', 'Terkunci']
-        && isStrBounded(data.createdAt, 4, 64)
-        && isStrBounded(data.updatedAt, 4, 64);
+    function userRole() {
+      return isActiveBoundStaff() ? bindingStr('role') : '';
     }
 
-    function isValidKokDescription(data) {
-      return data.keys().hasAll([
-          'id', 'academicYear', 'semester', 'groupId', 'activityId',
-          'studentId', 'rombelId', 'teacherId', 'description',
-          'status', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'schoolId', 'academicYear', 'semester', 'groupId', 'activityId',
-          'studentId', 'rombelId', 'teacherId', 'description',
-          'status', 'completenessWarning', 'isAutoGenerated',
-          'createdAt', 'updatedAt'
-        ])
-        && isValidKokId(data.id)
-        && (!('schoolId' in data) || isStrBounded(data.schoolId, 0, 100))
-        && isStrBounded(data.academicYear, 4, 20)
-        && isValidSemester(data.semester)
-        && isValidKokId(data.groupId)
-        && isValidKokId(data.activityId)
-        && isStrBounded(data.studentId, 1, 128)
-        && isStrBounded(data.rombelId, 0, 128)
-        && isStrBounded(data.teacherId, 1, 128)
-        && isStrBounded(data.description, 0, 4000)
-        && data.status in ['Belum diisi', 'Draft', 'Sudah disimpan', 'Sudah diperiksa', 'Final']
-        && (!('completenessWarning' in data) || isStrBounded(data.completenessWarning, 0, 1000))
-        && (!('isAutoGenerated' in data) || data.isAutoGenerated is bool)
-        && isStrBounded(data.createdAt, 4, 64)
-        && isStrBounded(data.updatedAt, 4, 64);
+    function userTeacherId() {
+      return isActiveBoundStaff() ? bindingStr('teacherId') : '';
     }
 
-    // =========================================================================
-    // KOKURIKULER COLLECTIONS (Schema-validated, lock-enforced, qualitative-only)
-    // =========================================================================
-    match /kokurikuler_dimensions/{dimId} {
-      allow read: if true;
-      allow create: if isValidKokId(dimId) && isValidKokDimension(request.resource.data);
-      allow update: if isValidKokId(dimId)
-        && isValidKokDimension(request.resource.data)
-        && (
-          resource.data.get('isLocked', false) != true
-          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isLocked', 'updatedAt'])
-        );
-      allow delete: if false;
+    function userClassId() {
+      return isActiveBoundStaff() ? bindingStr('classId') : '';
     }
 
-    match /kokurikuler_themes/{themeId} {
-      allow read: if true;
-      allow create, update: if isValidKokId(themeId) && isValidKokTheme(request.resource.data);
-      allow delete: if isValidKokId(themeId);
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isActiveBoundStaff() && userRole() == 'admin');
     }
 
-    match /kokurikuler_groups/{groupId} {
-      allow read: if true;
-      allow create, update: if isValidKokId(groupId) && isValidKokGroup(request.resource.data);
-      allow delete: if isValidKokId(groupId);
+    function isGuru() {
+      return isActiveBoundStaff() && userRole() == 'guru';
     }
 
-    match /kokurikuler_activities/{activityId} {
-      allow read: if true;
-      allow create, update: if isValidKokId(activityId) && isValidKokActivity(request.resource.data);
-      allow delete: if isValidKokId(activityId);
+    function isWaliKelas() {
+      return isActiveBoundStaff() && userRole() == 'walikelas';
     }
 
-    match /kokurikuler_scores/{scoreId} {
-      allow read: if true;
-      allow create, update: if isValidKokId(scoreId)
-        && isValidKokScore(request.resource.data)
-        && isGroupAssessmentUnlocked(request.resource.data.groupId);
-      allow delete: if isValidKokId(scoreId)
-        && isGroupAssessmentUnlocked(resource.data.groupId);
+    function isKepalaSekolah() {
+      return isActiveBoundStaff() && userRole() == 'kepsek';
     }
 
-    match /kokurikuler_descriptions/{descId} {
-      allow read: if true;
-      allow create, update: if isValidKokId(descId)
-        && isValidKokDescription(request.resource.data)
-        && isGroupAssessmentUnlocked(request.resource.data.groupId);
-      allow delete: if isValidKokId(descId)
-        && isGroupAssessmentUnlocked(resource.data.groupId);
+    function isStaffAuthenticated() {
+      return isAdmin() || (isActiveBoundStaff() && userRole() in ['admin', 'guru', 'walikelas', 'kepsek']);
     }
 
-    // =========================================================================
-    // INTRAKURIKULER FORMATIF, SUMATIF, & DESKRIPSI RAPOR (Non-destructive + Period Lock)
-    // =========================================================================
+    function isOwnClass(classId) {
+      return isWaliKelas() && userClassId() != '' && classId == userClassId();
+    }
+
+    function isOwnTeacherOrUnassigned(teacherId) {
+      return (isGuru() || isWaliKelas()) && (userTeacherId() == '' || teacherId == userTeacherId());
+    }
+
     function isAssessmentPeriodUnlocked(academicYear, semester) {
       return !exists(/databases/$(database)/documents/application_settings/assessment_policy)
         || (
@@ -231,8 +122,90 @@ service cloud.firestore {
         );
     }
 
-    function isValidScoreNumber(val) {
-      return val is number && val >= 0 && val <= 100;
+    function isFinalizedScoreDoc(data) {
+      return data.get('finalScoreStatus', '') == 'TERKUNCI'
+        || data.get('descriptionStatus', '') == 'Sudah difinalisasi';
+    }
+
+    function isGroupAssessmentUnlocked(groupId) {
+      return !exists(/databases/$(database)/documents/kokurikuler_groups/$(groupId))
+        || get(/databases/$(database)/documents/kokurikuler_groups/$(groupId)).data.get('isAssessmentLocked', false) != true;
+    }
+
+    // =========================================================================
+    // VALIDASI SCHEMA ENTITAS PENGGUNA & INTRAKURIKULER
+    // =========================================================================
+    function isValidUserPublicProfile(data) {
+      return data.keys().hasAll(['id', 'username', 'name', 'role'])
+        && !('password' in data)
+        && !('passwordHash' in data)
+        && isValidId(data.id)
+        && isStrBounded(data.username, 1, 100)
+        && isStrBounded(data.name, 1, 200)
+        && data.role in ['admin', 'guru', 'walikelas', 'kepsek']
+        && (!('status' in data) || data.status in ['active', 'inactive'])
+        && (!('verificationStatus' in data) || data.verificationStatus in ['verified_password', 'verified_google', 'unverified_anonymous_fallback'])
+        && (!('updatedAt' in data) || isStrBounded(data.updatedAt, 4, 64));
+    }
+
+    function isValidLearningObjectiveDoc(data) {
+      return data.keys().hasAll(['id', 'curriculumId', 'subjectId', 'gradeLevel', 'code', 'description', 'semester'])
+        && isValidId(data.id)
+        && isStrBounded(data.curriculumId, 1, 128)
+        && isStrBounded(data.subjectId, 1, 128)
+        && data.gradeLevel in ['7', '8', '9']
+        && isStrBounded(data.code, 1, 60)
+        && isStrBounded(data.description, 2, 2000)
+        && isValidSemester(data.semester)
+        && (!('classId' in data) || data.classId == null || isStrBounded(data.classId, 0, 128))
+        && (!('academicYear' in data) || data.academicYear == null || isStrBounded(data.academicYear, 0, 20));
+    }
+
+    function isValidLearningChapterDoc(data) {
+      return data.keys().hasAll([
+          'id', 'code', 'orderIndex', 'title', 'subjectId', 'classId',
+          'gradeLevel', 'teacherId', 'academicYear', 'semester', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isStrBounded(data.code, 1, 40)
+        && data.orderIndex is number && data.orderIndex >= 1 && data.orderIndex <= 100
+        && isStrBounded(data.title, 1, 250)
+        && (!('description' in data) || data.description == null || isStrBounded(data.description, 0, 1000))
+        && isStrBounded(data.subjectId, 1, 128)
+        && isStrBounded(data.classId, 1, 128)
+        && data.gradeLevel in ['7', '8', '9']
+        && isStrBounded(data.teacherId, 1, 128)
+        && isStrBounded(data.academicYear, 4, 20)
+        && isValidSemester(data.semester)
+        && (!('linkedTpIds' in data) || (data.linkedTpIds is list && data.linkedTpIds.size() <= 100))
+        && (!('isLocked' in data) || data.isLocked is bool)
+        && isStrBounded(data.createdAt, 4, 64)
+        && isStrBounded(data.updatedAt, 4, 64);
+    }
+
+    function isValidSummativePlanDoc(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'chapterId', 'tpIds', 'subjectId', 'classId',
+          'gradeLevel', 'teacherId', 'academicYear', 'semester', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isStrBounded(data.title, 1, 250)
+        && isStrBounded(data.chapterId, 1, 128)
+        && (!('chapterCode' in data) || data.chapterCode == null || isStrBounded(data.chapterCode, 0, 60))
+        && (!('chapterTitle' in data) || data.chapterTitle == null || isStrBounded(data.chapterTitle, 0, 250))
+        && data.tpIds is list && data.tpIds.size() <= 100
+        && isStrBounded(data.subjectId, 1, 128)
+        && isStrBounded(data.classId, 1, 128)
+        && data.gradeLevel in ['7', '8', '9']
+        && isStrBounded(data.teacherId, 1, 128)
+        && isStrBounded(data.academicYear, 4, 20)
+        && isValidSemester(data.semester)
+        && (!('technique' in data) || data.technique == null || isStrBounded(data.technique, 0, 120))
+        && (!('assessmentDate' in data) || data.assessmentDate == null || isStrBounded(data.assessmentDate, 0, 64))
+        && (!('description' in data) || data.description == null || isStrBounded(data.description, 0, 1500))
+        && (!('isLocked' in data) || data.isLocked is bool)
+        && isStrBounded(data.createdAt, 4, 64)
+        && isStrBounded(data.updatedAt, 4, 64);
     }
 
     function isValidAssessmentScoreDoc(data) {
@@ -246,21 +219,32 @@ service cloud.firestore {
         && isStrBounded(data.classId, 1, 128)
         && isStrBounded(data.academicYear, 4, 20)
         && isValidSemester(data.semester)
-        && isValidScoreNumber(data.finalScore)
-        && isStrBounded(data.updatedAt, 4, 64)
+        && (
+          isValidScoreNumber(data.finalScore)
+          || (
+            data.finalScore == null
+            && ('finalScoreStatus' in data)
+            && data.finalScoreStatus in ['DRAFT_INCOMPLETE', 'BELUM_DIHITUNG']
+          )
+        )
+        && (
+          !('finalScoreStatus' in data)
+          || data.finalScoreStatus in ['FINAL_VALID', 'MANUAL_OVERRIDE', 'DRAFT_INCOMPLETE', 'TERKUNCI', 'BELUM_DIHITUNG']
+        )
         && (
           !('descriptionStatus' in data)
           || data.descriptionStatus in ['Belum dibuat', 'Draft otomatis', 'Sudah diedit guru', 'Sudah disimpan', 'Sudah difinalisasi']
         )
-        && (!('selectedOptimalTpIds' in data) || data.selectedOptimalTpIds is list)
-        && (!('selectedImprovementTpIds' in data) || data.selectedImprovementTpIds is list)
+        && (!('selectedOptimalTpIds' in data) || (data.selectedOptimalTpIds is list && data.selectedOptimalTpIds.size() <= 100))
+        && (!('selectedImprovementTpIds' in data) || (data.selectedImprovementTpIds is list && data.selectedImprovementTpIds.size() <= 100))
         && (!('chapterScores' in data) || data.chapterScores is map)
         && (!('hasSasScore' in data) || data.hasSasScore is bool)
         && (!('babAverage' in data) || data.babAverage == null || isValidScoreNumber(data.babAverage))
         && (!('hasMissingComponents' in data) || data.hasMissingComponents is bool)
         && (!('finalScoreBreakdown' in data) || data.finalScoreBreakdown == null || isStrBounded(data.finalScoreBreakdown, 0, 500))
         && (!('missingComponentNote' in data) || data.missingComponentNote == null || isStrBounded(data.missingComponentNote, 0, 500))
-        && (!('manualFinalScore' in data) || data.manualFinalScore == null || isValidScoreNumber(data.manualFinalScore));
+        && (!('manualFinalScore' in data) || data.manualFinalScore == null || isValidScoreNumber(data.manualFinalScore))
+        && isStrBounded(data.updatedAt, 4, 64);
     }
 
     function isValidFormativeDoc(data) {
@@ -293,121 +277,421 @@ service cloud.firestore {
         && isStrBounded(data.tpId, 1, 128)
         && isValidScoreNumber(data.score)
         && (!('chapterId' in data) || data.chapterId == null || isStrBounded(data.chapterId, 0, 128))
-        && (!('chapterCode' in data) || data.chapterCode == null || isStrBounded(data.chapterCode, 0, 40))
+        && (!('chapterCode' in data) || data.chapterCode == null || isStrBounded(data.chapterCode, 0, 60))
         && (!('chapterTitle' in data) || data.chapterTitle == null || isStrBounded(data.chapterTitle, 0, 250))
+        && (!('planId' in data) || data.planId == null || isStrBounded(data.planId, 0, 128))
+        && (!('planTitle' in data) || data.planTitle == null || isStrBounded(data.planTitle, 0, 250))
         && isStrBounded(data.academicYear, 4, 20)
         && isValidSemester(data.semester)
         && isStrBounded(data.updatedAt, 4, 64);
     }
 
-    function isValidLearningChapterDoc(data) {
+    // =========================================================================
+    // VALIDASI SCHEMA KOKURIKULER
+    // =========================================================================
+    function isValidKokDimension(data) {
+      return data.keys().hasAll(['id', 'order', 'name', 'shortName', 'description', 'subdimensions'])
+        && isValidId(data.id)
+        && data.order is int && data.order >= 1 && data.order <= 20
+        && isStrBounded(data.name, 2, 200)
+        && isStrBounded(data.shortName, 2, 120)
+        && isStrBounded(data.description, 2, 1000)
+        && data.subdimensions is list && data.subdimensions.size() >= 1 && data.subdimensions.size() <= 15
+        && (!('isLocked' in data) || data.isLocked is bool)
+        && (!('updatedAt' in data) || isStrBounded(data.updatedAt, 0, 64));
+    }
+
+    function isValidKokTheme(data) {
+      return data.keys().hasAll(['id', 'name', 'isActive'])
+        && isValidId(data.id)
+        && isStrBounded(data.name, 2, 200)
+        && (!('description' in data) || isStrBounded(data.description, 0, 1000))
+        && data.isActive is bool;
+    }
+
+    function isValidKokGroup(data) {
       return data.keys().hasAll([
-          'id', 'code', 'orderIndex', 'title', 'subjectId', 'classId',
-          'gradeLevel', 'teacherId', 'academicYear', 'semester', 'createdAt', 'updatedAt'
+          'id', 'code', 'name', 'academicYear', 'semester', 'theme', 'phase',
+          'classIds', 'coordinatorTeacherId', 'involvedTeacherIds', 'studentIds',
+          'status', 'createdAt', 'updatedAt'
         ])
-        && isStrBounded(data.id, 1, 256)
-        && isStrBounded(data.code, 1, 40)
-        && data.orderIndex is number && data.orderIndex >= 1 && data.orderIndex <= 100
-        && isStrBounded(data.title, 1, 250)
-        && (!('description' in data) || data.description == null || isStrBounded(data.description, 0, 1000))
-        && isStrBounded(data.subjectId, 1, 128)
-        && isStrBounded(data.classId, 1, 128)
-        && isStrBounded(data.gradeLevel, 1, 8)
-        && isStrBounded(data.teacherId, 1, 128)
+        && isValidId(data.id)
+        && (!('schoolId' in data) || isStrBounded(data.schoolId, 0, 100))
+        && isStrBounded(data.code, 1, 60)
+        && isStrBounded(data.name, 2, 200)
         && isStrBounded(data.academicYear, 4, 20)
         && isValidSemester(data.semester)
-        && (!('linkedTpIds' in data) || data.linkedTpIds is list)
+        && isStrBounded(data.theme, 2, 200)
+        && isStrBounded(data.phase, 1, 80)
+        && data.classIds is list && data.classIds.size() <= 50
+        && isStrBounded(data.coordinatorTeacherId, 1, 128)
+        && (!('coordinatorName' in data) || isStrBounded(data.coordinatorName, 0, 200))
+        && data.involvedTeacherIds is list && data.involvedTeacherIds.size() <= 100
+        && (!('involvedTeacherDimensions' in data) || data.involvedTeacherDimensions is map)
+        && data.studentIds is list && data.studentIds.size() <= 600
+        && data.status in ['Aktif', 'Nonaktif']
+        && (!('isAssessmentLocked' in data) || data.isAssessmentLocked is bool)
+        && isStrBounded(data.createdAt, 4, 64)
+        && isStrBounded(data.updatedAt, 4, 64);
+    }
+
+    function isValidKokActivity(data) {
+      return data.keys().hasAll([
+          'id', 'orderIndex', 'name', 'finalObjective', 'groupId', 'theme',
+          'phase', 'academicYear', 'semester', 'dimensionIds', 'subdimensionIds',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && (!('schoolId' in data) || isStrBounded(data.schoolId, 0, 100))
+        && data.orderIndex is number && data.orderIndex >= 1 && data.orderIndex <= 500
+        && isStrBounded(data.name, 2, 250)
+        && isStrBounded(data.finalObjective, 2, 2000)
+        && isValidId(data.groupId)
+        && isStrBounded(data.theme, 2, 200)
+        && isStrBounded(data.phase, 1, 80)
+        && isStrBounded(data.academicYear, 4, 20)
+        && isValidSemester(data.semester)
+        && data.dimensionIds is list && data.dimensionIds.size() >= 1 && data.dimensionIds.size() <= 8
+        && data.subdimensionIds is list && data.subdimensionIds.size() >= 1 && data.subdimensionIds.size() <= 30
         && (!('isLocked' in data) || data.isLocked is bool)
         && isStrBounded(data.createdAt, 4, 64)
         && isStrBounded(data.updatedAt, 4, 64);
     }
 
-    // =========================================================================
-    // EXISTING SCHOOL COLLECTIONS (Preserved for full multi-device & Vercel compatibility)
-    // =========================================================================
-    match /audit_logs/{logId} {
-      allow read, create: if true;
-      allow update, delete: if false;
+    function isValidKokScore(data) {
+      return data.keys().hasAll([
+          'id', 'academicYear', 'semester', 'groupId', 'activityId',
+          'studentId', 'rombelId', 'dimensionId', 'subdimensionId',
+          'teacherId', 'level', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && (!('schoolId' in data) || isStrBounded(data.schoolId, 0, 100))
+        && isStrBounded(data.academicYear, 4, 20)
+        && isValidSemester(data.semester)
+        && isValidId(data.groupId)
+        && isValidId(data.activityId)
+        && isStrBounded(data.studentId, 1, 128)
+        && isStrBounded(data.rombelId, 0, 128)
+        && isStrBounded(data.dimensionId, 1, 64)
+        && isStrBounded(data.subdimensionId, 1, 64)
+        && isStrBounded(data.teacherId, 1, 128)
+        && isValidKokLevel(data.level)
+        && data.status in ['Draft', 'Tersimpan', 'Terkunci']
+        && isStrBounded(data.createdAt, 4, 64)
+        && isStrBounded(data.updatedAt, 4, 64);
     }
 
-    match /schools/{docId} { allow read, write: if true; }
-    match /users/{docId} { allow read, write: if true; }
-    match /teachers/{docId} { allow read, write: if true; }
-    match /students/{docId} { allow read, write: if true; }
-    match /classrooms/{docId} { allow read, write: if true; }
-    match /subjects/{docId} { allow read, write: if true; }
-    match /curricula/{docId} { allow read, write: if true; }
-    match /assessments/{docId} { allow read, write: if true; }
-    match /teaching_assignments/{docId} { allow read, write: if true; }
-
-    match /assessment_scores/{docId} {
-      allow read: if true;
-      allow create, update: if isStrBounded(docId, 1, 256)
-        && isValidAssessmentScoreDoc(request.resource.data)
-        && isAssessmentPeriodUnlocked(request.resource.data.academicYear, request.resource.data.semester);
-      allow delete: if isStrBounded(docId, 1, 256)
-        && (
-          !('academicYear' in resource.data)
-          || !('semester' in resource.data)
-          || isAssessmentPeriodUnlocked(resource.data.academicYear, resource.data.semester)
-        );
+    function isValidKokDescription(data) {
+      return data.keys().hasAll([
+          'id', 'academicYear', 'semester', 'groupId', 'activityId',
+          'studentId', 'rombelId', 'teacherId', 'description',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && (!('schoolId' in data) || isStrBounded(data.schoolId, 0, 100))
+        && isStrBounded(data.academicYear, 4, 20)
+        && isValidSemester(data.semester)
+        && isValidId(data.groupId)
+        && isValidId(data.activityId)
+        && isStrBounded(data.studentId, 1, 128)
+        && isStrBounded(data.rombelId, 0, 128)
+        && isStrBounded(data.teacherId, 1, 128)
+        && isStrBounded(data.description, 0, 4000)
+        && data.status in ['Belum diisi', 'Draft', 'Sudah disimpan', 'Sudah diperiksa', 'Final']
+        && (!('completenessWarning' in data) || isStrBounded(data.completenessWarning, 0, 1000))
+        && (!('isAutoGenerated' in data) || data.isAutoGenerated is bool)
+        && isStrBounded(data.createdAt, 4, 64)
+        && isStrBounded(data.updatedAt, 4, 64);
     }
 
-    match /formative_assessments/{docId} {
-      allow read: if true;
-      allow create, update: if isStrBounded(docId, 1, 256)
-        && isValidFormativeDoc(request.resource.data)
-        && isAssessmentPeriodUnlocked(request.resource.data.academicYear, request.resource.data.semester);
-      allow delete: if isStrBounded(docId, 1, 256)
-        && (
-          !('academicYear' in resource.data)
-          || !('semester' in resource.data)
-          || isAssessmentPeriodUnlocked(resource.data.academicYear, resource.data.semester)
-        );
+    // =========================================================================
+    // IDENTITAS TERIKAT & PROFIL PENGGUNA
+    // =========================================================================
+    match /auth_uid_bindings/{uid} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /users/{userId} {
+      allow read: if isAdmin() || (isVerifiedAuth() && resource.data.get('firebaseUid', '') == request.auth.uid);
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /user_profiles/{profileId} {
+      allow read: if isStaffAuthenticated();
+      allow create, update: if isAdmin() && isValidUserPublicProfile(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // DATA MASTER SEKOLAH
+    // =========================================================================
+    match /schools/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /teachers/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /students/{docId} {
+      allow read: if isAdmin() || isKepalaSekolah() || isGuru() || isOwnClass(resource.data.classId);
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        || (isOwnClass(resource.data.classId) && request.resource.data.classId == resource.data.classId);
+    }
+
+    match /classrooms/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /subjects/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /curricula/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /academic_years/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /teaching_assignments/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /application_settings/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow create, update: if isValidId(docId) && (
+        isAdmin()
+        || (docId == 'app_state' && isStaffAuthenticated())
+        || (docId == 'tombstones' && (isGuru() || isWaliKelas()))
+        || (docId == 'description_bank' && (isGuru() || isWaliKelas()))
+        || ((isGuru() || isWaliKelas()) && request.resource.data.get('docType', '') == 'penilaian_harian')
+        || (isWaliKelas() && request.resource.data.get('docType', '') == 'graduation_snapshot')
+      );
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // ASESMEN FORMATIF (TP), SUMATIF (BAB & RANCANGAN), DAN NILAI RAPOR
+    // =========================================================================
+    match /assessments/{tpId} {
+      allow read: if isStaffAuthenticated();
+      allow create, update: if isValidId(tpId)
+        && isValidLearningObjectiveDoc(request.resource.data)
+        && (isAdmin() || isGuru() || isOwnClass(request.resource.data.get('classId', '')));
+      allow delete: if isValidId(tpId) && (isAdmin() || isGuru());
     }
 
     match /summative_chapters/{chapterId} {
-      allow read: if true;
-      allow create: if isStrBounded(chapterId, 1, 256)
+      allow read: if isStaffAuthenticated();
+      allow create: if isValidId(chapterId)
         && isValidLearningChapterDoc(request.resource.data)
+        && (isAdmin() || isOwnTeacherOrUnassigned(request.resource.data.teacherId))
         && isAssessmentPeriodUnlocked(request.resource.data.academicYear, request.resource.data.semester);
-      allow update: if isStrBounded(chapterId, 1, 256)
+      allow update: if isValidId(chapterId)
         && isValidLearningChapterDoc(request.resource.data)
-        && resource.data.get('isLocked', false) != true
+        && (isAdmin() || (resource.data.get('isLocked', false) != true && isOwnTeacherOrUnassigned(resource.data.teacherId)))
         && isAssessmentPeriodUnlocked(request.resource.data.academicYear, request.resource.data.semester);
-      allow delete: if isStrBounded(chapterId, 1, 256)
-        && resource.data.get('isLocked', false) != true
+      allow delete: if isValidId(chapterId)
+        && (isAdmin() || (resource.data.get('isLocked', false) != true && isOwnTeacherOrUnassigned(resource.data.teacherId)))
+        && (!('academicYear' in resource.data) || !('semester' in resource.data) || isAssessmentPeriodUnlocked(resource.data.academicYear, resource.data.semester));
+    }
+
+    match /summative_plans/{planId} {
+      allow read: if isStaffAuthenticated();
+      allow create: if isValidId(planId)
+        && isValidSummativePlanDoc(request.resource.data)
+        && (isAdmin() || isOwnTeacherOrUnassigned(request.resource.data.teacherId))
+        && isAssessmentPeriodUnlocked(request.resource.data.academicYear, request.resource.data.semester);
+      allow update: if isValidId(planId)
+        && isValidSummativePlanDoc(request.resource.data)
+        && (isAdmin() || (resource.data.get('isLocked', false) != true && isOwnTeacherOrUnassigned(resource.data.teacherId)))
+        && isAssessmentPeriodUnlocked(request.resource.data.academicYear, request.resource.data.semester);
+      allow delete: if isValidId(planId)
+        && (isAdmin() || (resource.data.get('isLocked', false) != true && isOwnTeacherOrUnassigned(resource.data.teacherId)))
+        && (!('academicYear' in resource.data) || !('semester' in resource.data) || isAssessmentPeriodUnlocked(resource.data.academicYear, resource.data.semester));
+    }
+
+    match /assessment_scores/{scoreId} {
+      allow read: if isAdmin() || isKepalaSekolah() || isGuru() || isOwnClass(resource.data.classId);
+      allow create: if isValidId(scoreId)
+        && isValidAssessmentScoreDoc(request.resource.data)
+        && (isAdmin() || isGuru() || isOwnClass(request.resource.data.classId))
+        && isAssessmentPeriodUnlocked(request.resource.data.academicYear, request.resource.data.semester);
+      allow update: if isValidId(scoreId)
+        && isValidAssessmentScoreDoc(request.resource.data)
         && (
-          !('academicYear' in resource.data)
-          || !('semester' in resource.data)
-          || isAssessmentPeriodUnlocked(resource.data.academicYear, resource.data.semester)
-        );
+          isAdmin()
+          || (
+            !isFinalizedScoreDoc(resource.data)
+            && (isGuru() || isOwnClass(request.resource.data.classId))
+          )
+        )
+        && isAssessmentPeriodUnlocked(request.resource.data.academicYear, request.resource.data.semester);
+      allow delete: if isAdmin();
+    }
+
+    match /formative_assessments/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow create, update: if isValidId(docId)
+        && isValidFormativeDoc(request.resource.data)
+        && (isAdmin() || isGuru() || isOwnClass(request.resource.data.classId))
+        && isAssessmentPeriodUnlocked(request.resource.data.academicYear, request.resource.data.semester);
+      allow delete: if isValidId(docId)
+        && (isAdmin() || isGuru() || isOwnClass(resource.data.classId))
+        && (!('academicYear' in resource.data) || !('semester' in resource.data) || isAssessmentPeriodUnlocked(resource.data.academicYear, resource.data.semester));
     }
 
     match /summative_assessments/{docId} {
-      allow read: if true;
-      allow create, update: if isStrBounded(docId, 1, 256)
+      allow read: if isStaffAuthenticated();
+      allow create, update: if isValidId(docId)
         && isValidSummativeDoc(request.resource.data)
+        && (isAdmin() || isGuru() || isOwnClass(request.resource.data.classId))
         && isAssessmentPeriodUnlocked(request.resource.data.academicYear, request.resource.data.semester);
-      allow delete: if isStrBounded(docId, 1, 256)
-        && (
-          !('academicYear' in resource.data)
-          || !('semester' in resource.data)
-          || isAssessmentPeriodUnlocked(resource.data.academicYear, resource.data.semester)
-        );
+      allow delete: if isValidId(docId)
+        && (isAdmin() || isGuru() || isOwnClass(resource.data.classId))
+        && (!('academicYear' in resource.data) || !('semester' in resource.data) || isAssessmentPeriodUnlocked(resource.data.academicYear, resource.data.semester));
     }
 
-    match /kktp_configs/{docId} { allow read, write: if true; }
-    match /final_score_configs/{docId} { allow read, write: if true; }
-    match /attendance/{docId} { allow read, write: if true; }
-    match /homeroom_notes/{docId} { allow read, write: if true; }
-    match /extracurriculars/{docId} { allow read, write: if true; }
-    match /student_extracurriculars/{docId} { allow read, write: if true; }
-    match /academic_years/{docId} { allow read, write: if true; }
-    match /student_mutations/{docId} { allow read, write: if true; }
-    match /student_achievements/{docId} { allow read, write: if true; }
-    match /kokurikuler_projects/{docId} { allow read, write: if true; }
-    match /notifications/{docId} { allow read, write: if true; }
-    match /application_settings/{docId} { allow read, write: if true; }
+    // =========================================================================
+    // KONFIGURASI PENILAIAN, WALI KELAS, AUDIT & NOTIFIKASI
+    // =========================================================================
+    match /kktp_configs/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow write: if isAdmin() || isGuru();
+    }
+
+    match /final_score_configs/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow write: if isAdmin() || isGuru();
+    }
+
+    match /attendance/{docId} {
+      allow read: if isAdmin() || isKepalaSekolah() || isOwnClass(resource.data.classId);
+      allow create, update: if isValidId(docId) && (isAdmin() || isOwnClass(request.resource.data.classId));
+      allow delete: if isAdmin() || isOwnClass(resource.data.classId);
+    }
+
+    match /homeroom_notes/{docId} {
+      allow read: if isAdmin() || isKepalaSekolah() || isOwnClass(resource.data.classId);
+      allow create, update: if isValidId(docId) && (isAdmin() || isOwnClass(request.resource.data.classId));
+      allow delete: if isAdmin() || isOwnClass(resource.data.classId);
+    }
+
+    match /extracurriculars/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /student_extracurriculars/{docId} {
+      allow read: if isAdmin() || isKepalaSekolah() || isOwnClass(resource.data.classId);
+      allow create, update: if isValidId(docId) && (isAdmin() || isOwnClass(request.resource.data.classId));
+      allow delete: if isAdmin() || isOwnClass(resource.data.classId);
+    }
+
+    match /student_mutations/{docId} {
+      allow read: if isAdmin() || isKepalaSekolah();
+      allow write: if isAdmin();
+    }
+
+    match /student_achievements/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow write: if isAdmin() || isWaliKelas();
+    }
+
+    match /notifications/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow create: if isStaffAuthenticated();
+      allow update: if isAdmin()
+        || (isStaffAuthenticated() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead', 'readBy', 'updatedAt']));
+      allow delete: if isAdmin();
+    }
+
+    match /audit_logs/{logId} {
+      allow read: if isAdmin() || isKepalaSekolah();
+      allow create: if isStaffAuthenticated();
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // KOKURIKULER COLLECTIONS (Zero-Trust + Schema & Lock Enforcement)
+    // =========================================================================
+    match /kokurikuler_projects/{docId} {
+      allow read: if isStaffAuthenticated();
+      allow write: if isAdmin() || isGuru() || isWaliKelas();
+    }
+
+    match /kokurikuler_dimensions/{dimId} {
+      allow read: if isStaffAuthenticated();
+      allow create: if isValidId(dimId) && isAdmin() && isValidKokDimension(request.resource.data);
+      allow update: if isValidId(dimId)
+        && isAdmin()
+        && isValidKokDimension(request.resource.data)
+        && (
+          resource.data.get('isLocked', false) != true
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isLocked', 'updatedAt'])
+        );
+      allow delete: if false;
+    }
+
+    match /kokurikuler_themes/{themeId} {
+      allow read: if isStaffAuthenticated();
+      allow create, update: if isValidId(themeId) && isAdmin() && isValidKokTheme(request.resource.data);
+      allow delete: if isValidId(themeId) && isAdmin();
+    }
+
+    match /kokurikuler_groups/{groupId} {
+      allow read: if isStaffAuthenticated();
+      allow create, update: if isValidId(groupId)
+        && (isAdmin() || isGuru() || isWaliKelas())
+        && isValidKokGroup(request.resource.data);
+      allow delete: if isValidId(groupId) && (isAdmin() || isGuru() || isWaliKelas());
+    }
+
+    match /kokurikuler_activities/{activityId} {
+      allow read: if isStaffAuthenticated();
+      allow create, update: if isValidId(activityId)
+        && (isAdmin() || isGuru() || isWaliKelas())
+        && isValidKokActivity(request.resource.data);
+      allow delete: if isValidId(activityId) && (isAdmin() || isGuru() || isWaliKelas());
+    }
+
+    match /kokurikuler_scores/{scoreId} {
+      allow read: if isStaffAuthenticated();
+      allow create, update: if isValidId(scoreId)
+        && (isAdmin() || isGuru() || isWaliKelas())
+        && isValidKokScore(request.resource.data)
+        && isGroupAssessmentUnlocked(request.resource.data.groupId);
+      allow delete: if isValidId(scoreId)
+        && (isAdmin() || isGuru() || isWaliKelas())
+        && isGroupAssessmentUnlocked(resource.data.groupId);
+    }
+
+    match /kokurikuler_descriptions/{descId} {
+      allow read: if isStaffAuthenticated();
+      allow create, update: if isValidId(descId)
+        && (isAdmin() || isGuru() || isWaliKelas())
+        && isValidKokDescription(request.resource.data)
+        && isGroupAssessmentUnlocked(request.resource.data.groupId);
+      allow delete: if isValidId(descId)
+        && (isAdmin() || isGuru() || isWaliKelas())
+        && isGroupAssessmentUnlocked(resource.data.groupId);
+    }
   }
 }

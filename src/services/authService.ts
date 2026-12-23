@@ -3,17 +3,21 @@ import {
   createUserWithEmailAndPassword,
   signOut,
   sendPasswordResetEmail,
-  signInAnonymously
+  signInAnonymously,
+  GoogleAuthProvider,
+  signInWithPopup,
+  updatePassword
 } from 'firebase/auth';
-import { auth, db } from './firebase';
+import { auth, db, getProvisioningAuth } from './firebase';
 import {
   AuthSessionContext,
   AuthVerificationStatus,
   User,
   UserPublicProfile
 } from '../types/erapor';
-import { doc, setDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, setDoc, where } from 'firebase/firestore';
 import { logActivity } from './storage';
+import { verifyUserPassword } from '../utils/passwordSecurity';
 
 const LOCAL_SESSION_KEY = 'erapor_authenticated_user_id';
 const AUTH_CONTEXT_STORAGE_KEY = 'erapor_auth_session_context_v1';
@@ -109,8 +113,8 @@ export async function loginUser(
     };
   }
 
-  // 1. Locate matching user from database records
-  const matchedUser = allUsers.find((u) => {
+  // 1. Locate matching user from loaded database records
+  let matchedUser = allUsers.find((u) => {
     const uName = (u.username || '').toLowerCase().trim();
     const uNip = (u.nip || '').replace(/\s+/g, '').toLowerCase().trim();
     const inputClean = cleanId.replace(/\s+/g, '');
@@ -125,6 +129,45 @@ export async function loginUser(
     );
   });
 
+  let preVerifiedFirebasePassword = false;
+
+  // Fallback for brand-new browsers before /users can be listed: verify directly via Firebase Auth first
+  if (!matchedUser && pass.length >= 6) {
+    const candidateEmail = cleanId.includes('@') ? cleanId : formatLoginEmail(cleanId);
+    try {
+      const cred = await signInWithEmailAndPassword(auth, candidateEmail, pass);
+      preVerifiedFirebasePassword = true;
+      const uid = cred.user.uid;
+      try {
+        const userSnap = await getDocs(
+          query(collection(db, 'users'), where('firebaseUid', '==', uid), limit(1))
+        );
+        if (!userSnap.empty) {
+          matchedUser = userSnap.docs[0].data() as User;
+        }
+      } catch {}
+      if (!matchedUser) {
+        try {
+          const bindSnap = await getDoc(doc(db, 'auth_uid_bindings', uid));
+          if (bindSnap.exists()) {
+            const b = bindSnap.data() as any;
+            matchedUser = {
+              id: b.userId || `usr-${uid}`,
+              username: cleanId,
+              name: b.name || cleanId,
+              role: b.role || 'guru',
+              teacherId: b.teacherId || undefined,
+              classId: b.classId || undefined,
+              status: b.status === 'inactive' ? 'inactive' : 'active',
+              firebaseUid: uid,
+              authVerificationStatus: 'verified_password'
+            };
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+
   if (!matchedUser) {
     return {
       success: false,
@@ -136,17 +179,12 @@ export async function loginUser(
   if (matchedUser.status === 'inactive') {
     return {
       success: false,
-      error: 'Akses Anda ditolak oleh Admin. Silakan hubungi Admin (Feri_FiZ) untuk mengaktifkan kembali akun Anda.'
+      error: 'Akses Anda ditolak oleh Admin. Silakan hubungi Admin untuk mengaktifkan kembali akun Anda.'
     };
   }
 
-  // 3. Verify password against preserved account password (no forced migration/reset)
-  const expectedPassword =
-    matchedUser.password || (matchedUser.role === 'admin' ? 'admin123' : 'smpn1rangsang');
-  const isPasswordValid =
-    pass === expectedPassword ||
-    (matchedUser.role === 'admin' &&
-      (pass === 'admin' || pass === 'admin123' || pass === 'smpn1rangsang'));
+  // 3. Verify password strictly (no backdoor default password once a custom password is saved)
+  const isPasswordValid = preVerifiedFirebasePassword || verifyUserPassword(matchedUser, pass);
 
   if (!isPasswordValid) {
     return {
@@ -258,6 +296,289 @@ export async function loginUser(
     user: enrichedUser,
     authContext
   };
+}
+
+const BOOTSTRAP_ADMIN_EMAIL = 'yunefri17@gmail.com';
+
+/**
+ * Authenticates via verified Google Sign-In (for Admin or Google-registered staff email).
+ */
+export async function loginWithGoogleAccount(allUsers: User[]): Promise<LoginResult> {
+  try {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const cred = await signInWithPopup(auth, provider);
+    const fbUser = cred.user;
+    const email = (fbUser.email || '').trim().toLowerCase();
+
+    if (!email || !fbUser.emailVerified) {
+      await signOut(auth).catch(() => {});
+      return {
+        success: false,
+        error: 'Akun Google harus memiliki alamat email yang terverifikasi.'
+      };
+    }
+
+    let matchedUser = allUsers.find((u) => {
+      const uName = (u.username || '').trim().toLowerCase();
+      return (
+        uName === email ||
+        (email === BOOTSTRAP_ADMIN_EMAIL && u.role === 'admin' && u.id === 'usr-admin') ||
+        (email === BOOTSTRAP_ADMIN_EMAIL && u.role === 'admin')
+      );
+    });
+
+    if (!matchedUser) {
+      try {
+        const bindSnap = await getDoc(doc(db, 'auth_uid_bindings', fbUser.uid));
+        if (bindSnap.exists()) {
+          const b = bindSnap.data() as any;
+          matchedUser = {
+            id: b.userId || `usr-${fbUser.uid}`,
+            username: email,
+            name: b.name || fbUser.displayName || email,
+            role: b.role || 'guru',
+            teacherId: b.teacherId || undefined,
+            classId: b.classId || undefined,
+            status: b.status === 'inactive' ? 'inactive' : 'active',
+            firebaseUid: fbUser.uid,
+            authVerificationStatus: 'verified_google'
+          };
+        }
+      } catch {}
+    }
+
+    if (!matchedUser && email === BOOTSTRAP_ADMIN_EMAIL) {
+      matchedUser = {
+        id: 'usr-admin',
+        username: email,
+        name: fbUser.displayName || 'Administrator E-Rapor',
+        role: 'admin',
+        status: 'active',
+        firebaseUid: fbUser.uid,
+        authVerificationStatus: 'verified_google'
+      };
+    }
+
+    if (!matchedUser) {
+      await signOut(auth).catch(() => {});
+      return {
+        success: false,
+        error: `Email Google "${email}" belum terdaftar di daftar akun e-Rapor. Silakan masuk menggunakan Username & Kata Sandi atau minta Admin mendaftarkan email Anda.`
+      };
+    }
+
+    if (matchedUser.status === 'inactive') {
+      await signOut(auth).catch(() => {});
+      return {
+        success: false,
+        error: 'Akun Anda dinonaktifkan oleh Administrator.'
+      };
+    }
+
+    const authContext: AuthSessionContext = {
+      firebaseUid: fbUser.uid,
+      verificationStatus: 'verified_google',
+      providerId: 'google.com',
+      boundUserId: matchedUser.id,
+      boundRole: matchedUser.role,
+      passwordLengthEligible: true,
+      verifiedAt: new Date().toISOString()
+    };
+
+    const enrichedUser: User = {
+      ...matchedUser,
+      firebaseUid: fbUser.uid,
+      authVerificationStatus: 'verified_google'
+    };
+
+    try {
+      localStorage.setItem(LOCAL_SESSION_KEY, matchedUser.id);
+    } catch {}
+    saveAuthSessionContext(authContext);
+
+    logActivity(
+      enrichedUser,
+      'LOGIN_GOOGLE_TERVERIFIKASI',
+      `Pengguna ${enrichedUser.name} (${email}) masuk dengan autentikasi Google terverifikasi.`
+    );
+
+    return {
+      success: true,
+      user: enrichedUser,
+      authContext
+    };
+  } catch (err: any) {
+    const code = err?.code || '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return {
+        success: false,
+        error: 'Login Google dibatalkan.'
+      };
+    }
+    if (code === 'auth/unauthorized-domain') {
+      return {
+        success: false,
+        error:
+          'Domain aplikasi belum didaftarkan di Firebase Console -> Authentication -> Settings -> Authorized Domains.'
+      };
+    }
+    return {
+      success: false,
+      error: err?.message || 'Gagal melakukan autentikasi Google.'
+    };
+  }
+}
+
+/**
+ * Verifies an already-logged-in local Admin session with Google Sign-In (`yunefri17@gmail.com`)
+ * so Firestore Zero-Trust rules immediately accept reads/writes and sync auth_uid_bindings.
+ */
+export async function verifyAdminGoogleSessionForCloud(
+  allUsers: User[],
+  activeUser?: User | null
+): Promise<LoginResult> {
+  try {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({
+      prompt: 'select_account',
+      login_hint: BOOTSTRAP_ADMIN_EMAIL
+    });
+    const cred = await signInWithPopup(auth, provider);
+    const fbUser = cred.user;
+    const email = (fbUser.email || '').trim().toLowerCase();
+
+    if (!email || !fbUser.emailVerified) {
+      return {
+        success: false,
+        error: 'Akun Google harus memiliki alamat email yang terverifikasi.'
+      };
+    }
+
+    const baseAdmin =
+      (activeUser && activeUser.role === 'admin' ? activeUser : null) ||
+      allUsers.find((u) => (u.username || '').trim().toLowerCase() === email && u.role === 'admin') ||
+      allUsers.find((u) => u.role === 'admin') || {
+        id: 'usr-admin',
+        username: email,
+        name: fbUser.displayName || 'Administrator E-Rapor',
+        role: 'admin' as const,
+        status: 'active' as const
+      };
+
+    if (email !== BOOTSTRAP_ADMIN_EMAIL && (baseAdmin.username || '').trim().toLowerCase() !== email) {
+      return {
+        success: false,
+        error: `Silakan pilih akun Google Admin sekolah (${BOOTSTRAP_ADMIN_EMAIL}) untuk memverifikasi koneksi Cloud.`
+      };
+    }
+
+    const authContext: AuthSessionContext = {
+      firebaseUid: fbUser.uid,
+      verificationStatus: 'verified_google',
+      providerId: 'google.com',
+      boundUserId: baseAdmin.id,
+      boundRole: 'admin',
+      passwordLengthEligible: true,
+      verifiedAt: new Date().toISOString()
+    };
+
+    const enrichedUser: User = {
+      ...baseAdmin,
+      firebaseUid: fbUser.uid,
+      authVerificationStatus: 'verified_google'
+    };
+
+    try {
+      localStorage.setItem(LOCAL_SESSION_KEY, enrichedUser.id);
+    } catch {}
+    saveAuthSessionContext(authContext);
+
+    logActivity(
+      enrichedUser,
+      'VERIFIKASI_CLOUD_GOOGLE',
+      `Admin ${enrichedUser.name} memverifikasi sesi Cloud Firestore dengan Google (${email}).`
+    );
+
+    return {
+      success: true,
+      user: enrichedUser,
+      authContext
+    };
+  } catch (err: any) {
+    const code = err?.code || '';
+    const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return {
+        success: false,
+        error: 'Verifikasi Google dibatalkan.'
+      };
+    }
+    if (code === 'auth/popup-blocked') {
+      return {
+        success: false,
+        error:
+          'Pop-up login Google diblokir oleh browser. Izinkan pop-up untuk situs ini lalu klik Verifikasi Google Admin lagi.'
+      };
+    }
+    if (code === 'auth/unauthorized-domain') {
+      return {
+        success: false,
+        error:
+          `Domain '${currentHost}' belum didaftarkan di Firebase Console -> Authentication -> Settings -> Authorized domains.`
+      };
+    }
+    return {
+      success: false,
+      error: err?.message || 'Gagal memverifikasi akun Google.'
+    };
+  }
+}
+
+/**
+ * Provisions or resolves a staff user's Firebase Auth Email/Password UID using an
+ * isolated secondary Auth instance so the active Admin session stays untouched.
+ */
+export async function provisionStaffFirebaseAuthUid(
+  username: string,
+  password: string,
+  previousPassword?: string
+): Promise<string | undefined> {
+  if (!username || !password || password.length < 6) {
+    return undefined;
+  }
+  const email = formatLoginEmail(username);
+  const secAuth = getProvisioningAuth();
+  try {
+    if (previousPassword && previousPassword !== password && previousPassword.length >= 6) {
+      try {
+        const prevCred = await signInWithEmailAndPassword(secAuth, email, previousPassword);
+        await updatePassword(prevCred.user, password);
+        return prevCred.user.uid;
+      } catch {
+        // Fall through to create/signIn with the new password
+      }
+    }
+
+    try {
+      const created = await createUserWithEmailAndPassword(secAuth, email, password);
+      return created.user.uid;
+    } catch (createErr: any) {
+      if (createErr?.code === 'auth/email-already-in-use') {
+        try {
+          const existing = await signInWithEmailAndPassword(secAuth, email, password);
+          return existing.user.uid;
+        } catch {
+          return undefined;
+        }
+      }
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  } finally {
+    await signOut(secAuth).catch(() => {});
+  }
 }
 
 /**

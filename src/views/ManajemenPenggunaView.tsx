@@ -31,6 +31,10 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { sortClassrooms } from '../utils/classroomSort';
+import {
+  generateRandomStrongPassword,
+  validatePasswordForAccount
+} from '../utils/passwordSecurity';
 
 interface ManajemenPenggunaViewProps {
   users: User[];
@@ -74,6 +78,8 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
   const [passwordModalUser, setPasswordModalUser] = useState<User | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState(false);
+  const [passwordResetError, setPasswordResetError] = useState<string | null>(null);
+  const [modalValidationError, setModalValidationError] = useState<string | null>(null);
   const [savedToast, setSavedToast] = useState<string | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
 
@@ -92,21 +98,24 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
   };
 
   const handleOpenAdd = () => {
+    const initialPass = generateRandomStrongPassword(8);
     setEditingUser({
       id: `usr-${Date.now()}`,
       username: '',
       name: '',
       role: 'guru',
       status: 'active',
-      password: 'smpn1rangsang'
+      password: initialPass
     });
-    setUserPassword('smpn1rangsang');
+    setUserPassword(initialPass);
+    setModalValidationError(null);
     setIsModalOpen(true);
   };
 
   const handleOpenEdit = (u: User) => {
     setEditingUser({ ...u });
     setUserPassword(u.password || '');
+    setModalValidationError(null);
     setIsModalOpen(true);
   };
 
@@ -115,10 +124,17 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
     if (editingUser) {
       const cleanUsername = editingUser.username.toLowerCase().replace(/\s+/g, '');
       const status: 'active' | 'inactive' = editingUser.status === 'inactive' ? 'inactive' : 'active';
+      const candidatePassword = (userPassword || editingUser.password || '').trim();
+      const check = validatePasswordForAccount(candidatePassword, editingUser.role);
+      if (!check.valid) {
+        setModalValidationError(check.error || 'Kata sandi belum memenuhi syarat keamanan.');
+        return;
+      }
+      setModalValidationError(null);
       const payload: User = {
         ...editingUser,
         username: cleanUsername,
-        password: userPassword || editingUser.password || 'smpn1rangsang',
+        password: candidatePassword,
         status
       };
       const result = onSaveUser(payload);
@@ -150,9 +166,16 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
   const handleResetPasswordSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (passwordModalUser && newPassword.trim()) {
+      const trimmedNew = newPassword.trim();
+      const check = validatePasswordForAccount(trimmedNew, passwordModalUser.role);
+      if (!check.valid) {
+        setPasswordResetError(check.error || 'Kata sandi belum memenuhi syarat keamanan.');
+        return;
+      }
+      setPasswordResetError(null);
       const result = onResetPassword
-        ? onResetPassword(passwordModalUser.id, newPassword.trim())
-        : onSaveUser({ ...passwordModalUser, password: newPassword.trim() });
+        ? onResetPassword(passwordModalUser.id, trimmedNew)
+        : onSaveUser({ ...passwordModalUser, password: trimmedNew });
       if (result === false) {
         showErrorFeedback(`Gagal mereset kata sandi akun @${passwordModalUser.username}.`);
         return;
@@ -162,6 +185,7 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
         setPasswordSuccess(false);
         setPasswordModalUser(null);
         setNewPassword('');
+        setPasswordResetError(null);
       }, 1500);
     }
   };
@@ -545,6 +569,7 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
                             type="button"
                             onClick={() => {
                               const cleanUName = (t.name.split(',')[0].split(' ')[1] || t.name.split(' ')[0]).toLowerCase().replace(/[^a-z0-9]/g, '');
+                              const initialPass = generateRandomStrongPassword(8);
                               setEditingUser({
                                 id: `usr-${t.id}`,
                                 username: cleanUName,
@@ -554,9 +579,10 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
                                 role: t.isHomeroom ? 'walikelas' : 'guru',
                                 classId: t.homeroomClassId,
                                 status: 'active',
-                                password: 'smpn1rangsang'
+                                password: initialPass
                               });
-                              setUserPassword('smpn1rangsang');
+                              setUserPassword(initialPass);
+                              setModalValidationError(null);
                               setIsModalOpen(true);
                             }}
                             className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] transition shadow-2xs"
@@ -731,14 +757,33 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
 
               {/* Initial / Updated Password */}
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Kata Sandi Akun</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-bold text-slate-700">Kata Sandi Akun</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const generated = generateRandomStrongPassword(
+                        editingUser.role === 'admin' ? 10 : 8
+                      );
+                      setUserPassword(generated);
+                      setShowPassword(true);
+                      setModalValidationError(null);
+                    }}
+                    className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
+                  >
+                    Buat Sandi Acak
+                  </button>
+                </div>
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
                     value={userPassword}
-                    onChange={(e) => setUserPassword(e.target.value)}
+                    onChange={(e) => {
+                      setUserPassword(e.target.value);
+                      setModalValidationError(null);
+                    }}
                     className="w-full px-3 py-2 pr-10 rounded-lg border border-slate-300 font-mono focus:outline-hidden focus:border-blue-600"
-                    placeholder="Masukkan kata sandi (minimal 6 karakter)"
+                    placeholder="Minimal 6 karakter (8 untuk Admin)"
                     required
                   />
                   <button
@@ -749,9 +794,14 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Kata sandi default untuk akun guru adalah: <code>smpn1rangsang</code>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Gunakan sandi unik minimal 6 karakter (minimal 8 karakter untuk Administrator) dan hindari kata sandi umum/bawaan.
                 </p>
+                {modalValidationError && (
+                  <p className="text-[11px] font-semibold text-rose-600 mt-1">
+                    {modalValidationError}
+                  </p>
+                )}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-100">
@@ -794,22 +844,47 @@ export const ManajemenPenggunaView: React.FC<ManajemenPenggunaViewProps> = ({
             ) : (
               <form onSubmit={handleResetPasswordSubmit} className="space-y-4">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Kata Sandi Baru</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block font-semibold text-slate-700">Kata Sandi Baru</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewPassword(
+                          generateRandomStrongPassword(passwordModalUser.role === 'admin' ? 10 : 8)
+                        );
+                        setPasswordResetError(null);
+                      }}
+                      className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
+                    >
+                      Buat Acak
+                    </button>
+                  </div>
                   <input
-                    type="password"
+                    type="text"
                     value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
+                    onChange={(e) => {
+                      setNewPassword(e.target.value);
+                      setPasswordResetError(null);
+                    }}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:outline-hidden focus:border-blue-600 font-mono"
-                    placeholder="Masukkan sandi baru..."
+                    placeholder="Minimal 6 karakter (8 untuk Admin)"
                     required
                     autoFocus
                   />
+                  {passwordResetError && (
+                    <p className="text-[11px] font-semibold text-rose-600 mt-1">
+                      {passwordResetError}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-end gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => setPasswordModalUser(null)}
+                    onClick={() => {
+                      setPasswordModalUser(null);
+                      setPasswordResetError(null);
+                    }}
                     className="px-3.5 py-2 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50 transition"
                   >
                     Batal

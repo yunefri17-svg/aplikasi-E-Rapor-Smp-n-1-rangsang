@@ -7,7 +7,7 @@ import {
   syncAllToFirestore,
   fetchFromFirestoreDetailed
 } from '../services/firebaseSync';
-import { uploadSchoolAsset } from '../services/firebase';
+import { auth, uploadSchoolAsset } from '../services/firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   getAvailableAcademicYears,
@@ -59,6 +59,8 @@ interface PengaturanAplikasiViewProps {
   onApplyRemoteData?: (data: Partial<AppDatabase>) => void;
   assessmentPolicy?: AssessmentPolicyConfig;
   onSaveAssessmentPolicy?: (policy: AssessmentPolicyConfig) => void;
+  onVerifyCloudWithGoogle?: () => Promise<{ success: boolean; error?: string }>;
+  onRelogin?: () => void;
 }
 
 export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
@@ -74,7 +76,9 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
   db,
   onApplyRemoteData,
   assessmentPolicy,
-  onSaveAssessmentPolicy
+  onSaveAssessmentPolicy,
+  onVerifyCloudWithGoogle,
+  onRelogin
 }) => {
   const [academicYear, setAcademicYear] = useState(school.activeAcademicYear);
   const [semester, setSemester] = useState(school.activeSemester);
@@ -114,10 +118,12 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
 
   // Firebase Cloud State
   const [testingConnection, setTestingConnection] = useState(false);
+  const [verifyingGoogle, setVerifyingGoogle] = useState(false);
   const [connectionResult, setConnectionResult] = useState<{
     tested: boolean;
     success: boolean;
     quotaExceeded?: boolean;
+    permissionDenied?: boolean;
     message: string;
     latencyMs?: number;
   }>({
@@ -165,10 +171,42 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
       tested: true,
       success: res.success,
       quotaExceeded: Boolean(res.quotaExceeded || res.readQuotaExceeded),
+      permissionDenied: Boolean(res.permissionDenied),
       message: res.message,
       latencyMs: res.latencyMs
     });
     setTestingConnection(false);
+  };
+
+  const handleVerifyGoogleClick = async () => {
+    if (!onVerifyCloudWithGoogle || verifyingGoogle) return;
+    setVerifyingGoogle(true);
+    try {
+      const res = await onVerifyCloudWithGoogle();
+      if (res.success) {
+        await handleTestConnection(true);
+      } else {
+        setConnectionResult((prev) => ({
+          ...prev,
+          tested: true,
+          success: false,
+          permissionDenied: true,
+          message:
+            res.error ||
+            'Verifikasi Google gagal. Pastikan pop-up diizinkan dan domain ini terdaftar di Firebase Console → Authentication → Settings → Authorized domains.'
+        }));
+      }
+    } catch (err: any) {
+      setConnectionResult((prev) => ({
+        ...prev,
+        tested: true,
+        success: false,
+        permissionDenied: true,
+        message: err?.message || 'Gagal membuka pop-up verifikasi Google.'
+      }));
+    } finally {
+      setVerifyingGoogle(false);
+    }
   };
 
   const handleSyncToFirestore = async () => {
@@ -523,34 +561,67 @@ export const PengaturanAplikasiView: React.FC<PengaturanAplikasiViewProps> = ({
           </div>
 
           <div className="bg-white/5 rounded-xl p-3 border border-white/10">
-            <span className="text-indigo-300 text-[10px] font-medium block uppercase tracking-wider">Security Rules</span>
+            <span className="text-indigo-300 text-[10px] font-medium block uppercase tracking-wider">Security Rules &amp; Auth Domain</span>
             <span className="font-bold text-emerald-400 flex items-center gap-1 mt-0.5 text-[11px]">
-              <ShieldCheck className="w-3.5 h-3.5" />
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               Zero-Trust RBAC Deployed
+            </span>
+            <span
+              className="text-[10px] text-indigo-200/80 block truncate mt-1 font-mono"
+              title={`Domain aktif: ${typeof window !== 'undefined' ? window.location.hostname : '-'}`}
+            >
+              {typeof window !== 'undefined' ? window.location.hostname : '-'} •{' '}
+              {auth.currentUser && !auth.currentUser.isAnonymous
+                ? auth.currentUser.email || 'Terverifikasi'
+                : auth.currentUser?.isAnonymous
+                ? 'Anonim (Ditolak)'
+                : 'Belum login Auth'}
             </span>
           </div>
         </div>
 
         {/* Live Latency & Status Banner */}
         {connectionResult.tested && (
-          <div className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
+          <div className={`p-3 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
             connectionResult.success
               ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
               : 'bg-rose-950/40 border-rose-500/40 text-rose-200'
           }`}>
-            <div className="flex items-center gap-2">
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
               {connectionResult.success ? (
-                <CloudCheck className="w-4 h-4 text-emerald-400" />
+                <CloudCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
               ) : (
-                <AlertCircle className="w-4 h-4 text-rose-400" />
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5 sm:mt-0" />
               )}
-              <span>{connectionResult.message}</span>
+              <span className="leading-relaxed">{connectionResult.message}</span>
             </div>
-            {connectionResult.latencyMs !== undefined && (
-              <span className="font-mono px-2 py-0.5 rounded bg-black/40 text-[10px] text-slate-300">
-                Ping: {connectionResult.latencyMs} ms
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!connectionResult.success && connectionResult.permissionDenied && isAdminUser && onVerifyCloudWithGoogle && (
+                <button
+                  type="button"
+                  onClick={handleVerifyGoogleClick}
+                  disabled={verifyingGoogle}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] flex items-center gap-1.5 transition disabled:opacity-60 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{verifyingGoogle ? 'Memverifikasi...' : 'Verifikasi Google Admin'}</span>
+                </button>
+              )}
+              {!connectionResult.success && connectionResult.permissionDenied && onRelogin && (
+                <button
+                  type="button"
+                  onClick={onRelogin}
+                  className="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold text-[11px] transition cursor-pointer"
+                >
+                  Keluar &amp; Masuk Ulang
+                </button>
+              )}
+              {connectionResult.latencyMs !== undefined && (
+                <span className="font-mono px-2 py-0.5 rounded bg-black/40 text-[10px] text-slate-300">
+                  Ping: {connectionResult.latencyMs} ms
+                </span>
+              )}
+            </div>
           </div>
         )}
 

@@ -31,6 +31,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { SecurityAccessDenied } from '../components/SecurityAccessDenied';
+import { verifyAdminUnlockPassword } from '../utils/passwordSecurity';
 
 interface ManajemenTahunAjaranViewProps {
   schoolProfile: SchoolProfile;
@@ -230,9 +231,9 @@ export const ManajemenTahunAjaranView: React.FC<ManajemenTahunAjaranViewProps> =
     e.preventDefault();
     if (!unlockPasswordModal) return;
 
-    // Verify admin identity
-    if (unlockPasswordInput !== 'admin123' && unlockPasswordInput !== 'smpn1rangsang') {
-      setUnlockError('Kata sandi otorisasi Administrator salah. Akses membuka arsip ditolak.');
+    // Verify active Administrator password (never accepts legacy hardcoded backdoors once changed)
+    if (!verifyAdminUnlockPassword(currentUser, unlockPasswordInput)) {
+      setUnlockError('Kata sandi otorisasi Administrator salah. Gunakan kata sandi akun Administrator Anda.');
       return;
     }
 

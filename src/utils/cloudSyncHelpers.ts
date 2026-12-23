@@ -67,6 +67,7 @@ export type CloudErrorClassification =
   | { kind: 'offline_browser'; message: string }
   | { kind: 'offline_server'; message: string }
   | { kind: 'unauthorized_domain'; message: string }
+  | { kind: 'permission_denied'; message: string }
   | { kind: 'error'; message: string };
 
 export function classifyCloudConnectionError(
@@ -90,6 +91,18 @@ export function classifyCloudConnectionError(
     return {
       kind: 'unauthorized_domain',
       message: rawMsg || 'Domain belum diizinkan di Firebase Authentication > Authorized Domains.'
+    };
+  }
+
+  if (
+    code === 'permission-denied' ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('insufficient permissions')
+  ) {
+    return {
+      kind: 'permission_denied',
+      message:
+        'Sesi Cloud belum terverifikasi untuk aturan keamanan Zero-Trust. Klik "Verifikasi Google Admin" (untuk Admin) atau Keluar lalu Masuk ulang agar akses Cloud aktif.'
     };
   }
 

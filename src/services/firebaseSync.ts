@@ -57,7 +57,7 @@ import {
   GraduationSnapshot,
   SaveOperationResult
 } from '../types/erapor';
-import { sanitizeUserForPublicProfile } from './authService';
+import { sanitizeUserForPublicProfile, provisionStaffFirebaseAuthUid } from './authService';
 import { detectScoreServerConflict } from '../utils/authorizationGuard';
 import { SubjectDescriptionBank, mergeDescriptionBankWithDefaults } from '../utils/descriptionBank';
 import { normalizeAssessmentPolicy } from '../utils/tpAnalysisAndDescription';
@@ -90,6 +90,7 @@ export interface CloudSyncState {
   message: string;
   isOnline: boolean;
   quotaExceeded?: boolean;
+  permissionDenied?: boolean;
 }
 
 // Global sync state listeners
@@ -243,6 +244,7 @@ export async function reconnectToCloud(): Promise<void> {
     updateSyncState({
       status: 'syncing',
       quotaExceeded: false,
+      permissionDenied: false,
       isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
       message: 'Mencoba menghubungkan kembali ke Cloud Firestore...'
     });
@@ -895,23 +897,16 @@ export function subscribeToSyncState(listener: SyncStateListener): () => void {
 export let unauthorizedDomainDetected = false;
 
 /**
- * Ensure Firebase Authentication is established
+ * Wait for Firebase Authentication persisted session restoration without overwriting
+ * a signed-in Google / Email+Password user with an anonymous session on page refresh.
  */
 export async function ensureFirebaseAuth(): Promise<void> {
   try {
-    if (!auth.currentUser) {
-      await signInAnonymously(auth);
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
     }
   } catch (error: any) {
-    if (error?.code === 'auth/unauthorized-domain' || error?.message?.includes('unauthorized-domain')) {
-      unauthorizedDomainDetected = true;
-      const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'domain Anda';
-      console.info(
-        `[Firebase Auth] Domain '${currentHost}' dapat ditambahkan di Firebase Console -> Authentication -> Settings -> Authorized Domains jika ingin menggunakan autentikasi penuh. Sinkronisasi Cloud Firestore database tetap berjalan normal.`
-      );
-    } else {
-      console.warn('Firebase Auth note:', error?.message || error);
-    }
+    console.warn('Firebase Auth state note:', error?.message || error);
   }
 }
 
@@ -926,6 +921,7 @@ export async function testFirestoreConnection(forceCheck: boolean = false): Prom
   readAvailable?: boolean;
   writeQuotaExceeded?: boolean;
   readQuotaExceeded?: boolean;
+  permissionDenied?: boolean;
   appState?: Record<string, any>;
 }> {
   if (isReadQuotaExhausted && !forceCheck) {
@@ -999,12 +995,14 @@ export async function testFirestoreConnection(forceCheck: boolean = false): Prom
       status: 'connected',
       message: `Terhubung ke Cloud Firestore (${latency} ms)`,
       isOnline: true,
-      quotaExceeded: false
+      quotaExceeded: false,
+      permissionDenied: false
     });
     return {
       success: true,
       readAvailable: true,
       writeQuotaExceeded: false,
+      permissionDenied: false,
       message: `Koneksi Cloud Firestore aktif dan stabil (Latensi: ${latency} ms).`,
       latencyMs: latency,
       appState
@@ -1022,6 +1020,7 @@ export async function testFirestoreConnection(forceCheck: boolean = false): Prom
         readAvailable: false,
         readQuotaExceeded: true,
         writeQuotaExceeded: isWriteQuotaExhausted,
+        permissionDenied: false,
         message: classified.message,
         latencyMs: latency
       };
@@ -1031,12 +1030,14 @@ export async function testFirestoreConnection(forceCheck: boolean = false): Prom
       updateSyncState({
         status: 'offline',
         quotaExceeded: false,
+        permissionDenied: false,
         message: classified.message,
         isOnline: browserOnline
       });
       return {
         success: false,
         readAvailable: false,
+        permissionDenied: false,
         message: classified.message,
         latencyMs: latency
       };
@@ -1048,13 +1049,32 @@ export async function testFirestoreConnection(forceCheck: boolean = false): Prom
       updateSyncState({
         status: 'error',
         quotaExceeded: false,
+        permissionDenied: false,
         message: domainMsg,
         isOnline: browserOnline
       });
       return {
         success: false,
         readAvailable: false,
+        permissionDenied: false,
         message: domainMsg,
+        latencyMs: latency
+      };
+    }
+
+    if (classified.kind === 'permission_denied') {
+      updateSyncState({
+        status: 'error',
+        quotaExceeded: false,
+        permissionDenied: true,
+        message: classified.message,
+        isOnline: browserOnline
+      });
+      return {
+        success: false,
+        readAvailable: false,
+        permissionDenied: true,
+        message: classified.message,
         latencyMs: latency
       };
     }
@@ -1062,12 +1082,14 @@ export async function testFirestoreConnection(forceCheck: boolean = false): Prom
     updateSyncState({
       status: 'error',
       quotaExceeded: false,
+      permissionDenied: false,
       message: classified.message,
       isOnline: browserOnline
     });
     return {
       success: false,
       readAvailable: false,
+      permissionDenied: false,
       message: classified.message,
       latencyMs: latency
     };
@@ -3021,7 +3043,10 @@ export function listenToFirestoreRealtime(
     return () => {};
   }
 
-  ensureFirebaseAuth().catch(() => {});
+  // Only attach realtime Firestore listeners when a verified non-anonymous user is active
+  if (!auth.currentUser || auth.currentUser.isAnonymous) {
+    return () => {};
+  }
 
   // Spark Free-Tier Quota Optimization:
   // Subscribe ONLY to lightweight control & alert streams (notifications, tombstones, assessment_policy)
@@ -3905,5 +3930,187 @@ export async function fetchLoginBootstrapFromFirestore(): Promise<{
     }
     return {};
   }
+}
+
+/**
+ * Synchronizes server-enforced role/scope bindings into `/auth_uid_bindings/{uid}`
+ * so strict Firestore Security Rules can verify Admin, Guru, Wali Kelas, and Kepsek
+ * without relying on client-supplied role claims.
+ */
+export async function syncAuthUidBindingsDirect(
+  users: User[],
+  activeAdmin?: User | null,
+  options?: {
+    provisionMissingPasswords?: boolean;
+    teachers?: Teacher[];
+  }
+): Promise<{
+  syncedCount: number;
+  newlyBoundCount: number;
+  updatedUsers: User[];
+}> {
+  if (isWriteQuotaExhausted) {
+    return { syncedCount: 0, newlyBoundCount: 0, updatedUsers: users };
+  }
+  const fbUser = auth.currentUser;
+  if (!fbUser || fbUser.isAnonymous) {
+    return { syncedCount: 0, newlyBoundCount: 0, updatedUsers: users };
+  }
+  if (!activeAdmin || activeAdmin.role !== 'admin') {
+    return { syncedCount: 0, newlyBoundCount: 0, updatedUsers: users };
+  }
+
+  const nowIso = new Date().toISOString();
+  const teachers = options?.teachers || [];
+  const resolveTeacherIdForUser = (u: User): string => {
+    if (u.teacherId) return u.teacherId;
+    const cleanNip = (u.nip || '').replace(/\s+/g, '').trim();
+    const normName = (u.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const matched = teachers.find((t) => {
+      if (cleanNip && (t.nip || '').replace(/\s+/g, '').trim() === cleanNip) return true;
+      const tNorm = (t.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      return Boolean(normName && tNorm && normName === tNorm);
+    });
+    return matched?.id || '';
+  };
+
+  let newlyBoundCount = 0;
+  const updatedUsers: User[] = [];
+  const newlyBoundUsers: User[] = [];
+  const bindingPayloads: Array<{ uid: string; payload: Record<string, any> }> = [];
+  const seenUids = new Set<string>();
+
+  // 1. Always ensure active verified Admin UID binding is present
+  seenUids.add(fbUser.uid);
+  const adminTeacherId = resolveTeacherIdForUser(activeAdmin);
+  bindingPayloads.push({
+    uid: fbUser.uid,
+    payload: {
+      uid: fbUser.uid,
+      userId: activeAdmin.id,
+      username: activeAdmin.username,
+      email: fbUser.email || activeAdmin.username,
+      name: activeAdmin.name,
+      role: 'admin',
+      ...(adminTeacherId ? { teacherId: adminTeacherId } : {}),
+      ...(activeAdmin.classId ? { classId: activeAdmin.classId } : {}),
+      status: activeAdmin.status === 'inactive' ? 'inactive' : 'active',
+      updatedAt: nowIso
+    }
+  });
+
+  // 2. Bind every staff user (optionally provisioning missing Email/Password UIDs)
+  for (const u of users) {
+    if (!u || !u.id) {
+      updatedUsers.push(u);
+      continue;
+    }
+    let resolvedUid = u.firebaseUid;
+    if (
+      !resolvedUid &&
+      options?.provisionMissingPasswords &&
+      u.status !== 'inactive' &&
+      u.password &&
+      u.password.length >= 6
+    ) {
+      const provisionedUid = await provisionStaffFirebaseAuthUid(u.username, u.password);
+      if (provisionedUid) {
+        resolvedUid = provisionedUid;
+        newlyBoundCount++;
+      }
+    }
+
+    const teacherId = resolveTeacherIdForUser(u);
+    const enriched: User =
+      resolvedUid && resolvedUid !== u.firebaseUid
+        ? {
+            ...u,
+            firebaseUid: resolvedUid,
+            ...(teacherId && !u.teacherId ? { teacherId } : {}),
+            updatedAt: nowIso
+          }
+        : u;
+
+    updatedUsers.push(enriched);
+    if (resolvedUid && resolvedUid !== u.firebaseUid) {
+      newlyBoundUsers.push(enriched);
+    }
+
+    if (resolvedUid && !seenUids.has(resolvedUid)) {
+      seenUids.add(resolvedUid);
+      bindingPayloads.push({
+        uid: resolvedUid,
+        payload: {
+          uid: resolvedUid,
+          userId: enriched.id,
+          username: enriched.username,
+          name: enriched.name,
+          role: enriched.role,
+          ...(teacherId ? { teacherId } : {}),
+          ...(enriched.classId ? { classId: enriched.classId } : {}),
+          status: enriched.status === 'inactive' ? 'inactive' : 'active',
+          updatedAt: nowIso
+        }
+      });
+    }
+
+    // If active Admin signed in via Google, also bind their username+password UID (if >= 6 chars)
+    // so both Google Login and Username/Password Admin Login work seamlessly with Zero-Trust rules.
+    if (
+      u.id === activeAdmin.id &&
+      u.status !== 'inactive' &&
+      u.password &&
+      u.password.length >= 6
+    ) {
+      const emailPassUid = await provisionStaffFirebaseAuthUid(u.username, u.password);
+      if (emailPassUid && !seenUids.has(emailPassUid)) {
+        seenUids.add(emailPassUid);
+        bindingPayloads.push({
+          uid: emailPassUid,
+          payload: {
+            uid: emailPassUid,
+            userId: enriched.id,
+            username: enriched.username,
+            name: enriched.name,
+            role: enriched.role,
+            ...(teacherId ? { teacherId } : {}),
+            ...(enriched.classId ? { classId: enriched.classId } : {}),
+            status: 'active',
+            updatedAt: nowIso
+          }
+        });
+      }
+    }
+  }
+
+  let syncedCount = 0;
+  try {
+    const BATCH_SIZE = 350;
+    for (let i = 0; i < bindingPayloads.length; i += BATCH_SIZE) {
+      const chunk = bindingPayloads.slice(i, i + BATCH_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((entry) => {
+        batch.set(doc(db, 'auth_uid_bindings', entry.uid), cleanForFirestore(entry.payload), {
+          merge: true
+        });
+      });
+      await withTimeout(batch.commit(), 15000);
+      syncedCount += chunk.length;
+    }
+
+    if (newlyBoundUsers.length > 0) {
+      await saveBatchToFirestoreDirect('users', newlyBoundUsers).catch(() => {});
+      const profiles = newlyBoundUsers.map((u) => sanitizeUserForPublicProfile(u));
+      await saveBatchToFirestoreDirect('user_profiles', profiles).catch(() => {});
+    }
+  } catch (err: any) {
+    if (isQuotaExceededError(err)) {
+      await markQuotaExceeded(err?.message, 'write');
+    } else {
+      console.warn('syncAuthUidBindingsDirect note:', err?.message || err);
+    }
+  }
+
+  return { syncedCount, newlyBoundCount, updatedUsers };
 }
 

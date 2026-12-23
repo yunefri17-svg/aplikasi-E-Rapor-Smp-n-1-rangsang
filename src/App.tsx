@@ -147,8 +147,12 @@ import {
   isAutoBootCloudSyncEnabled,
   fetchLoginBootstrapFromFirestore,
   markRestoredMasterCollectionsPending,
-  markNotificationsReadInFirestore
+  markNotificationsReadInFirestore,
+  syncAuthUidBindingsDirect,
+  ensureFirebaseAuth
 } from './services/firebaseSync';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from './services/firebase';
 import {
   mergePreservingLocalRecords,
   getUnsyncedLocalRecords,
@@ -195,8 +199,11 @@ import {
   getSavedSessionUserId,
   getSavedAuthSessionContext,
   logoutUser,
-  sanitizeUserForPublicProfile
+  sanitizeUserForPublicProfile,
+  provisionStaffFirebaseAuthUid,
+  verifyAdminGoogleSessionForCloud
 } from './services/authService';
+import { isWeakOrDefaultPassword } from './utils/passwordSecurity';
 import { SecurityAccessDenied } from './components/SecurityAccessDenied';
 
 // Kurikulum Merdeka 2025 Views
@@ -279,8 +286,9 @@ export default function App() {
   });
 
   const handleLoginSuccess = (user: User, semesterChoice?: string) => {
+    const savedCtx = getSavedAuthSessionContext();
     setCurrentUser(user);
-    setAuthContext(getSavedAuthSessionContext());
+    setAuthContext(savedCtx);
     setIsAuthenticated(true);
     const newDuty: DutyMode = user.role === 'walikelas' ? 'walikelas' : 'guru';
     setDutyMode(newDuty);
@@ -288,6 +296,55 @@ export default function App() {
       localStorage.setItem('erapor_active_duty_mode', newDuty);
     } catch {}
     setActiveMenu('dashboard');
+
+    // Persist newly obtained firebaseUid / verification status on local db.users
+    const latestUsers = dbRef.current?.users || db.users;
+    let nextUsers = latestUsers;
+    if (user.firebaseUid) {
+      const idx = latestUsers.findIndex((u) => u.id === user.id);
+      if (idx >= 0 && (latestUsers[idx].firebaseUid !== user.firebaseUid || latestUsers[idx].authVerificationStatus !== user.authVerificationStatus)) {
+        nextUsers = latestUsers.map((u) =>
+          u.id === user.id
+            ? {
+                ...u,
+                firebaseUid: user.firebaseUid,
+                authVerificationStatus: user.authVerificationStatus
+              }
+            : u
+        );
+        updateDbAndSave((prev) => ({
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === user.id
+              ? {
+                  ...u,
+                  firebaseUid: user.firebaseUid,
+                  authVerificationStatus: user.authVerificationStatus
+                }
+              : u
+          )
+        }), true);
+      }
+    }
+
+    if (
+      user.role === 'admin' &&
+      (savedCtx?.verificationStatus === 'verified_google' || savedCtx?.verificationStatus === 'verified_password')
+    ) {
+      syncAuthUidBindingsDirect(nextUsers, user, {
+        provisionMissingPasswords: true,
+        teachers: dbRef.current?.teachers || db.teachers
+      })
+        .then((bindRes) => {
+          if (bindRes.newlyBoundCount > 0) {
+            updateDbAndSave((prev) => ({
+              ...prev,
+              users: bindRes.updatedUsers
+            }), true);
+          }
+        })
+        .catch(() => {});
+    }
 
     if (semesterChoice) {
       const parts = semesterChoice.split(' ');
@@ -1110,10 +1167,20 @@ export default function App() {
   useEffect(() => {
     let isMounted = true;
     const unsubscribeSync = subscribeToSyncState(setCloudSyncState);
+    const unsubscribeAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (!isMounted) return;
+      setAuthContext(getSavedAuthSessionContext());
+      if (fbUser && !fbUser.isAnonymous && !isReadQuotaExhaustedNow()) {
+        startRealtimeSync();
+      }
+    });
 
     // Initial check & safe fetch from Cloud Firestore on boot (connection check BEFORE attaching listeners)
     const initCloud = async () => {
       try {
+        await ensureFirebaseAuth();
+        if (!isMounted) return;
+
         // First, recover from our dedicated IndexedDB mirror if localStorage ever hit its 5MB ceiling
         if (!isScoresClearedLocally()) {
           const mirrorDb = await loadDatabaseFromIndexedDbMirror();
@@ -1202,18 +1269,31 @@ export default function App() {
         // refresh, login, or fresh deploy. Users pull Cloud updates explicitly via "Sinkronkan"
         // or seed new devices at 0 reads via Backup/Restore .json.
         if (!isAutoBootCloudSyncEnabled()) {
+          const hasVerifiedFbAuth = Boolean(auth.currentUser && !auth.currentUser.isAnonymous);
           if (hasLocalMasterData && hasLocalOperationalData) {
+            if (isAuthenticated && !hasVerifiedFbAuth) {
+              setCloudSyncState((prev) => ({
+                ...prev,
+                status: 'error',
+                permissionDenied: true,
+                isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+                message:
+                  'Sesi Cloud belum terverifikasi aturan Zero-Trust. Klik "Verifikasi Google Admin" (untuk Admin) atau Keluar lalu Masuk ulang agar sinkronisasi Cloud aktif.'
+              }));
+              return;
+            }
             setCloudSyncState((prev) => ({
               ...prev,
               status: isReadQuotaExhaustedNow() ? 'quota_exceeded' : 'connected',
+              permissionDenied: false,
               isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
               message:
                 'Mode Hemat Kuota (Lokal-Utama): Data siap dari penyimpanan browser (0 baca Cloud). Klik Sinkronkan jika butuh data terbaru.'
             }));
-            if (hasPendingLocalSyncChanges()) {
+            if (hasVerifiedFbAuth && hasPendingLocalSyncChanges()) {
               flushPendingLocalChangesDirect(dbRef.current, currentUser || undefined).catch(() => {});
             }
-            if (!isReadQuotaExhaustedNow()) {
+            if (hasVerifiedFbAuth && !isReadQuotaExhaustedNow()) {
               startRealtimeSync();
             }
             return;
@@ -1238,9 +1318,21 @@ export default function App() {
               });
             }
           }
+          if (isAuthenticated && !hasVerifiedFbAuth) {
+            setCloudSyncState((prev) => ({
+              ...prev,
+              status: 'error',
+              permissionDenied: true,
+              isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+              message:
+                'Sesi Cloud belum terverifikasi aturan Zero-Trust di domain ini. Klik "Verifikasi Google Admin" (untuk Admin) atau Keluar lalu Masuk ulang agar sinkronisasi Cloud aktif.'
+            }));
+            return;
+          }
           setCloudSyncState((prev) => ({
             ...prev,
             status: isReadQuotaExhaustedNow() ? 'quota_exceeded' : 'connected',
+            permissionDenied: false,
             isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
             message:
               'Mode Hemat Kuota: Akun & profil sekolah siap. Klik "Sinkronkan" atau pulihkan file .json untuk memuat seluruh data nilai.'
@@ -1503,6 +1595,7 @@ export default function App() {
       window.removeEventListener('online', handleOnlineRecovery);
       window.clearInterval(rolloverInterval);
       unsubscribeSync();
+      unsubscribeAuth();
       if (realtimeUnsubRef.current) {
         realtimeUnsubRef.current();
         realtimeUnsubRef.current = null;
@@ -2030,6 +2123,20 @@ export default function App() {
         flushedCount = flushRes.count || 0;
       }
 
+      if (
+        !conn.writeQuotaExceeded &&
+        currentUser?.role === 'admin' &&
+        (authContext?.verificationStatus === 'verified_google' || authContext?.verificationStatus === 'verified_password')
+      ) {
+        const bindRes = await syncAuthUidBindingsDirect(dbRef.current.users, currentUser, {
+          provisionMissingPasswords: true,
+          teachers: dbRef.current.teachers
+        }).catch(() => null);
+        if (bindRes && bindRes.newlyBoundCount > 0) {
+          updateDbAndSave((prev) => ({ ...prev, users: bindRes.updatedUsers }), true);
+        }
+      }
+
       // If no other user changed Cloud remotely before our own flush, align appState timestamps with our own flush
       let effectiveAppState = conn.appState ? { ...conn.appState } : undefined;
       if (flushedCount > 0 && effectiveAppState) {
@@ -2185,6 +2292,68 @@ export default function App() {
   const handleReconnect = async () => {
     await reconnectToCloud();
     await handleManualSyncToCloud();
+  };
+
+  const handleVerifyCloudWithGoogle = async (): Promise<{ success: boolean; error?: string }> => {
+    const res = await verifyAdminGoogleSessionForCloud(
+      dbRef.current.users,
+      currentUser || effectiveUser
+    );
+    if (!res.success || !res.user) {
+      if (res.error) {
+        pushAlert('error', res.error);
+      }
+      return { success: false, error: res.error };
+    }
+
+    setCurrentUser(res.user);
+    setAuthContext(res.authContext || getSavedAuthSessionContext());
+
+    // Update Admin firebaseUid locally
+    updateDbAndSave((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === res.user!.id
+          ? {
+              ...u,
+              firebaseUid: res.user!.firebaseUid,
+              authVerificationStatus: 'verified_google'
+            }
+          : u
+      )
+    }), true);
+
+    await reconnectToCloud();
+
+    const bindRes = await syncAuthUidBindingsDirect(dbRef.current.users, res.user, {
+      provisionMissingPasswords: true,
+      teachers: dbRef.current.teachers
+    }).catch(() => null);
+
+    if (bindRes && bindRes.newlyBoundCount > 0) {
+      updateDbAndSave((prev) => ({
+        ...prev,
+        users: bindRes.updatedUsers
+      }), true);
+    }
+
+    const conn = await testFirestoreConnection(true);
+    if (conn.success) {
+      if (hasPendingLocalSyncChanges() && !conn.writeQuotaExceeded) {
+        await flushPendingLocalChangesDirect(dbRef.current, res.user).catch(() => {});
+      }
+      if (!isReadQuotaExhaustedNow()) {
+        startRealtimeSync();
+      }
+      pushAlert(
+        'success',
+        `Sesi Cloud Google terverifikasi (${bindRes?.syncedCount || 1} binding akses aktif disinkronkan) dan koneksi Firestore terhubung.`
+      );
+      return { success: true };
+    }
+
+    pushAlert('warning', conn.message || 'Autentikasi Google berhasil, namun koneksi Firestore belum merespons.');
+    return { success: false, error: conn.message };
   };
 
   // Handlers for School Profile
@@ -3556,6 +3725,7 @@ export default function App() {
       return false;
     }
 
+    const existingUser = (dbRef.current?.users || db.users).find((u) => u.id === user.id);
     const stampedUser: User = {
       ...user,
       status: normalizedStatus,
@@ -3573,6 +3743,35 @@ export default function App() {
       }
       return { ...prev, users: newUsers };
     }, false, { collection: 'users', id: stampedUser.id, data: stampedUser });
+    if (currentUser && currentUser.id === stampedUser.id) {
+      setCurrentUser(stampedUser);
+    }
+    if (actor?.role === 'admin') {
+      (async () => {
+        let userToBind = stampedUser;
+        if (stampedUser.password && stampedUser.password.length >= 6) {
+          const uid = await provisionStaffFirebaseAuthUid(
+            stampedUser.username,
+            stampedUser.password,
+            existingUser?.password
+          );
+          if (uid && uid !== stampedUser.firebaseUid) {
+            userToBind = { ...stampedUser, firebaseUid: uid };
+            updateDbAndSave(
+              (prev) => ({
+                ...prev,
+                users: prev.users.map((u) => (u.id === userToBind.id ? { ...u, firebaseUid: uid } : u))
+              }),
+              false,
+              { collection: 'users', id: userToBind.id, data: userToBind }
+            );
+          }
+        }
+        await syncAuthUidBindingsDirect([userToBind], actor, {
+          teachers: dbRef.current?.teachers
+        });
+      })().catch(() => {});
+    }
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: actor?.name });
     logActivity(
       actor,
@@ -3792,6 +3991,11 @@ export default function App() {
       false,
       { collection: 'users', id: userId, data: updatedUser }
     );
+    if (actor?.role === 'admin' && updatedUser.firebaseUid) {
+      syncAuthUidBindingsDirect([updatedUser], actor, {
+        teachers: dbRef.current?.teachers
+      }).catch(() => {});
+    }
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: actor?.name });
     logActivity(
       actor,
@@ -3832,6 +4036,31 @@ export default function App() {
       false,
       { collection: 'users', id: userId, data: updatedUser }
     );
+    if (currentUser && currentUser.id === userId) {
+      setCurrentUser(updatedUser);
+    }
+    if (actor?.role === 'admin') {
+      (async () => {
+        const uid = await provisionStaffFirebaseAuthUid(targetUser.username, newPass, targetUser.password);
+        let userToBind = updatedUser;
+        if (uid && uid !== updatedUser.firebaseUid) {
+          userToBind = { ...updatedUser, firebaseUid: uid };
+          updateDbAndSave(
+            (prev) => ({
+              ...prev,
+              users: prev.users.map((u) => (u.id === userId ? { ...u, firebaseUid: uid } : u))
+            }),
+            false,
+            { collection: 'users', id: userId, data: userToBind }
+          );
+        }
+        if (userToBind.firebaseUid) {
+          await syncAuthUidBindingsDirect([userToBind], actor, {
+            teachers: dbRef.current?.teachers
+          });
+        }
+      })().catch(() => {});
+    }
     bumpCloudAppStateMeta({ masterUpdated: true, updatedBy: actor?.name });
     logActivity(actor, 'Reset Password', `Mereset password untuk akun @${targetUser.username}`);
     return true;
@@ -5380,21 +5609,69 @@ export default function App() {
                     ? 'Penyimpanan Lokal Aktif (Seluruh Aplikasi): '
                     : cloudSyncState.status === 'offline'
                     ? 'Mode Offline (Penyimpanan Lokal Aktif): '
+                    : cloudSyncState.permissionDenied
+                    ? 'Verifikasi Sesi Cloud Diperlukan: '
                     : 'Sinkronisasi Cloud Tertunda (Penyimpanan Lokal Aktif): '}
                 </span>
                 <span className="text-slate-700">
-                  Semua perubahan nilai, ceklis deskripsi, kokurikuler, ekskul, absensi, serta data sekolah & master tetap tersimpan dan terlihat di browser ini, dan otomatis disinkronkan ke Cloud saat kuota reset (~15.00 WIB) atau koneksi pulih.
+                  {cloudSyncState.permissionDenied
+                    ? cloudSyncState.message
+                    : 'Semua perubahan nilai, ceklis deskripsi, kokurikuler, ekskul, absensi, serta data sekolah & master tetap tersimpan dan terlihat di browser ini, dan otomatis disinkronkan ke Cloud saat kuota reset (~15.00 WIB) atau koneksi pulih.'}
                 </span>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleReconnect}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold shadow-xs transition shrink-0 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Cek & Sinkronkan Cloud
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {cloudSyncState.permissionDenied && effectiveUser.role === 'admin' && (
+                <button
+                  type="button"
+                  onClick={handleVerifyCloudWithGoogle}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-xs transition cursor-pointer"
+                >
+                  Verifikasi Google Admin
+                </button>
+              )}
+              {cloudSyncState.permissionDenied && (
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold shadow-xs transition cursor-pointer"
+                >
+                  Masuk Ulang
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleReconnect}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold shadow-xs transition cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Cek & Sinkronkan Cloud
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Admin Weak/Default Password Warning Banner */}
+        {effectiveUser.role === 'admin' && isWeakOrDefaultPassword(currentUser) && (
+          <div className="mx-4 sm:mx-6 lg:mx-8 mt-4 p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-3 shadow-xs print:hidden">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0 text-amber-600" />
+              <div className="min-w-0">
+                <span className="font-bold">Peringatan Keamanan Akun Admin: </span>
+                <span>
+                  Akun Administrator Anda saat ini masih memakai kata sandi bawaan atau kurang dari 6 karakter. Segera ubah kata sandi minimal 8 karakter agar akun sekolah terlindungi.
+                </span>
+              </div>
+            </div>
+            {activeMenu !== 'manajemen-pengguna' && (
+              <button
+                type="button"
+                onClick={() => handleSelectMenu('manajemen-pengguna')}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold shadow-xs transition shrink-0 cursor-pointer"
+              >
+                Ganti Sandi Sekarang
+              </button>
+            )}
           </div>
         )}
 
@@ -6217,6 +6494,8 @@ export default function App() {
                 onApplyRemoteData={handleApplyRemoteData}
                 assessmentPolicy={db.assessmentPolicy || DEFAULT_ASSESSMENT_POLICY}
                 onSaveAssessmentPolicy={handleSaveAssessmentPolicy}
+                onVerifyCloudWithGoogle={handleVerifyCloudWithGoogle}
+                onRelogin={handleLogout}
               />
             ) : (
               <SecurityAccessDenied

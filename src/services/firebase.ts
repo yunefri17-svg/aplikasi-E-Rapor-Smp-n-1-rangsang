@@ -123,6 +123,17 @@ export const auth: Auth = getAuth(firebaseApp);
 export const storage: FirebaseStorage = getStorage(firebaseApp);
 
 /**
+ * Isolated secondary Firebase Auth instance so Admin can provision/update teacher
+ * Email/Password accounts without signing out of the primary Admin session.
+ */
+export function getProvisioningAuth(): Auth {
+  const secondaryName = 'erapor_admin_provisioner';
+  const existing = getApps().find((app) => app.name === secondaryName);
+  const secondaryApp = existing || initializeApp(firebaseConfig, secondaryName);
+  return getAuth(secondaryApp);
+}
+
+/**
  * Upload school asset (logo, photo, report card) to Firebase Storage
  */
 export async function uploadSchoolAsset(

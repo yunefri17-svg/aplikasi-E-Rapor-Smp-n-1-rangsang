@@ -13,7 +13,7 @@ import {
   X
 } from 'lucide-react';
 import { SchoolProfile, User } from '../types/erapor';
-import { loginUser, requestPasswordReset } from '../services/authService';
+import { loginUser, loginWithGoogleAccount, requestPasswordReset } from '../services/authService';
 
 interface LoginViewProps {
   school: SchoolProfile;
@@ -53,6 +53,23 @@ export const LoginView: React.FC<LoginViewProps> = ({
       }
     } catch (err: any) {
       setErrorMessage(err.message || 'Terjadi kesalahan sistem saat otentikasi. Silakan coba kembali.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setErrorMessage('');
+    setIsLoading(true);
+    try {
+      const result = await loginWithGoogleAccount(allUsers);
+      if (result.success && result.user) {
+        onLoginSuccess(result.user, selectedSemester);
+      } else if (result.error) {
+        setErrorMessage(result.error);
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Gagal masuk menggunakan Google.');
     } finally {
       setIsLoading(false);
     }
@@ -244,6 +261,22 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   </button>
                 </div>
               </form>
+
+              <div className="relative flex items-center py-1">
+                <div className="grow border-t border-slate-200" />
+                <span className="shrink mx-3 text-[11px] font-medium text-slate-400">atau</span>
+                <div className="grow border-t border-slate-200" />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleGoogleLogin}
+                disabled={isLoading}
+                className="w-full py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs shadow-2xs transition flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                <span>Masuk dengan Google (Admin Terverifikasi)</span>
+              </button>
             </div>
 
             {/* Bottom Security Assurance */}
