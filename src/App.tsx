@@ -414,6 +414,10 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    if (realtimeUnsubRef.current) {
+      realtimeUnsubRef.current();
+      realtimeUnsubRef.current = null;
+    }
     await logoutUser(currentUser);
     setIsAuthenticated(false);
     setCurrentUser(null);
@@ -421,6 +425,10 @@ export default function App() {
     setLastSaveStatus(null);
     setAppAlertBanner(null);
     setActiveMenu('dashboard');
+    setCloudSyncState((prev) => ({
+      ...prev,
+      permissionDenied: false
+    }));
   };
 
   const handleSwitchUser = (user: User) => {
@@ -879,6 +887,9 @@ export default function App() {
     if (realtimeUnsubRef.current) {
       realtimeUnsubRef.current();
       realtimeUnsubRef.current = null;
+    }
+    if (!auth.currentUser || auth.currentUser.isAnonymous) {
+      return;
     }
 
     realtimeUnsubRef.current = listenToFirestoreRealtime((payload) => {

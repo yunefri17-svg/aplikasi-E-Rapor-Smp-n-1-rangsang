@@ -2,8 +2,6 @@ import { initializeApp, getApps, getApp, setLogLevel } from 'firebase/app';
 import {
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentSingleTabManager,
   memoryLocalCache,
   Firestore
 } from 'firebase/firestore';
@@ -96,16 +94,12 @@ function initFirestoreInstance(): Firestore {
         // Ignore localStorage cleanup errors
       }
 
-      const cacheSettings =
-        typeof indexedDB !== 'undefined'
-          ? {
-              localCache: persistentLocalCache({
-                tabManager: persistentSingleTabManager({ forceOwnership: true })
-              })
-            }
-          : {
-              localCache: memoryLocalCache()
-            };
+      // Use memoryLocalCache because the app already persists full offline state via
+      // localStorage + IndexedDB mirror (erapor_db_mirror_v1). This avoids Firebase 13.x
+      // IndexedDB Watch target corruption (INTERNAL ASSERTION FAILED ca9/b815) on Auth switches.
+      const cacheSettings = {
+        localCache: memoryLocalCache()
+      };
 
       return dbId
         ? initializeFirestore(firebaseApp, cacheSettings, dbId)

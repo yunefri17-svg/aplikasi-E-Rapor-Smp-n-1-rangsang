@@ -127,6 +127,14 @@ export function classifyCloudConnectionError(
     };
   }
 
+  if (msg.includes('internal assertion failed') || msg.includes('unexpected state')) {
+    return {
+      kind: 'error',
+      message:
+        'Terjadi ketidaksinkronan cache sesi Cloud di browser. Silakan tekan Ctrl+F5 sekali untuk menyegarkan sesi Cloud.'
+    };
+  }
+
   return {
     kind: 'error',
     message: rawMsg || 'Terjadi gangguan saat menghubungi server Cloud Firestore.'
